@@ -1270,9 +1270,18 @@ fn apply_codex_stack_aliases(
                 native_templates
                     .entry(slug.clone())
                     .or_insert_with(|| entry.clone());
+                let route_model = (route.id.clone(), slug);
                 templates
-                    .entry((route.id.clone(), slug))
+                    .entry(route_model.clone())
                     .or_insert_with(|| entry.clone());
+                // 第三方做默认路由时，路由那家的模型也是不带 ccs- 前缀的原生行。被统一模型名
+                // 收录后要和成员模型一样隐藏，否则同一个模型会在选择器里出现两次（原模型 + 统一
+                // 名）。官方路由的原生行保留：Codex 的默认模型依赖它，且官方模型列表由账号决定。
+                if !is_official(route) && claimed.contains(&route_model) {
+                    continue;
+                }
+                kept.push(entry);
+                continue;
             }
         }
         kept.push(entry);
@@ -1794,6 +1803,68 @@ mod tests {
         assert!(written(Some("ccs-gone/v4"), Some("high")).is_empty());
         assert!(written(Some("ccs-ds/off"), None).is_empty());
         assert!(written(None, Some("high")).is_empty());
+    }
+
+    /// 统一模型名收录了默认路由（第三方）自己的模型时，那条不带 ccs- 前缀的原生行也要隐藏，
+    /// 否则选择器里同名的原模型和统一名会各出现一次；官方路由的原生行保留（默认模型依赖它）。
+    #[test]
+    fn aliases_hide_claimed_route_models_for_a_third_party_route_only() {
+        use super::apply_codex_stack_aliases;
+        use crate::mode::state::{ModelAlias, ModelAliasMember};
+
+        let model_alias = |provider_id: &str| ModelAlias {
+            name: "GPT-6.3-Astra".into(),
+            members: vec![
+                ModelAliasMember {
+                    provider_id: "codex-official".into(),
+                    model: "gpt-6.3-astra".into(),
+                },
+                ModelAliasMember {
+                    provider_id: provider_id.into(),
+                    model: "gpt-6.3-astra".into(),
+                },
+            ],
+        };
+        let alias_id = crate::mode::stack::encode(
+            &crate::app_config::AppType::Codex,
+            crate::mode::stack::ALIAS_KEY,
+            "GPT-6.3-Astra",
+            false,
+        );
+        let slugs = |catalog: &serde_json::Value| -> Vec<String> {
+            catalog["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["slug"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let mut catalog = json!({ "models": [
+            { "slug": "gpt-6.3-astra", "display_name": "gpt-6.3-astra", "visibility": "list" },
+            { "slug": "deepseek-v4.1-flash", "display_name": "deepseek-v4.1-flash", "visibility": "list" }
+        ]});
+        let third_party = Provider::with_id("newapi".into(), "newapi".into(), json!({}), None);
+        apply_codex_stack_aliases(&mut catalog, &third_party, &[], &[model_alias("newapi")]);
+        let listed = slugs(&catalog);
+        assert!(!listed.contains(&"gpt-6.3-astra".to_string()), "{listed:?}");
+        assert_eq!(
+            listed,
+            vec!["deepseek-v4.1-flash".to_string(), alias_id.clone()]
+        );
+
+        let mut catalog = json!({ "models": [
+            { "slug": "gpt-6.3-astra", "display_name": "gpt-6.3-astra", "visibility": "list" }
+        ]});
+        let mut official = Provider::with_id(
+            crate::database::CODEX_OFFICIAL_PROVIDER_ID.into(),
+            "OpenAI".into(),
+            json!({}),
+            None,
+        );
+        official.category = Some("official".into());
+        apply_codex_stack_aliases(&mut catalog, &official, &[], &[model_alias("newapi")]);
+        assert_eq!(slugs(&catalog), vec!["gpt-6.3-astra".to_string(), alias_id]);
     }
 
     #[test]
