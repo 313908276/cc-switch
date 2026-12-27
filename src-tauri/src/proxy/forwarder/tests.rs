@@ -1578,6 +1578,72 @@ fn managed_codex_official_rejects_a_different_session_account() {
     .expect("the selected account may pass through");
 }
 
+/// 聚合分流到托管账号的官方卡：客户端手里是别的登录（或占位 Key），出站头要换成注入的
+/// 账号 token，不再透传客户端的 Authorization；没注入时仍按原样透传。
+#[test]
+fn codex_official_injected_auth_replaces_the_client_authorization() {
+    let injected = vec![(
+        http::header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer managed-account-token"),
+    )];
+    let client_headers = {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer PROXY_MANAGED"),
+        );
+        headers.insert("chatgpt-account-id", HeaderValue::from_static("ws-other"));
+        headers
+    };
+    let build = |injected_auth: bool| {
+        super::headers::OutboundHeaderPlan {
+            upstream_host: None,
+            auth_headers: &injected,
+            codex_official_auth_passthrough: true,
+            codex_official_injected_auth: injected_auth,
+            codex_impersonate_claude_code: false,
+            codex_responses_to_anthropic: false,
+            codex_responses_to_gemini_native: false,
+            codex_unmanaged_upstream: false,
+            force_identity_encoding: false,
+            is_copilot: false,
+            custom_user_agent: None,
+            opencode_fallback_user_agent: None,
+            anthropic_beta_value: None,
+            should_send_anthropic_headers: false,
+            codex_oauth_session_headers: Vec::new(),
+            copilot_auto_session_token: None,
+        }
+        .build(&client_headers)
+    };
+
+    let built = build(true);
+    assert_eq!(
+        built
+            .get(http::header::AUTHORIZATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "Bearer managed-account-token"
+    );
+    assert_eq!(built.get_all(http::header::AUTHORIZATION).iter().count(), 1);
+    // workspace 由调用方按托管账号的 chatgpt-account-id 覆盖（见 forward_once）。
+    assert_eq!(
+        built.get("chatgpt-account-id").unwrap().to_str().unwrap(),
+        "ws-other"
+    );
+
+    let passthrough = build(false);
+    assert_eq!(
+        passthrough
+            .get(http::header::AUTHORIZATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "Bearer PROXY_MANAGED"
+    );
+}
+
 #[test]
 fn rewrite_codex_responses_compact_endpoint_to_chat_preserves_query() {
     let (endpoint, passthrough_query) =

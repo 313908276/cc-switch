@@ -25,9 +25,12 @@ const unrelatedAccounts = {
   agy_oauth: "agy@example.test",
   claude_official: "claude@example.test",
   codebuddy_oauth: "codebuddy@example.test",
+  raccoon_oauth: "raccoon@example.test",
   codex_oauth: "codex@example.test",
   github_copilot: "copilot@example.test",
   workbuddy_account: "workbuddy@example.test",
+  workbuddy_cn_oauth: "workbuddy-cn@example.test",
+  workbuddy_global_oauth: "workbuddy-global@example.test",
   xai_oauth: "grok@example.test",
 } satisfies Record<ManagedAuthProvider, string>;
 

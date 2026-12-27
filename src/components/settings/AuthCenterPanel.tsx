@@ -10,6 +10,10 @@ import { KimiAccountLogin } from "@/components/providers/KimiAccountLogin";
 import { DshAccountLogin } from "@/components/providers/DshAccount";
 import { WorkBuddyAccountSection } from "@/components/settings/auth/WorkBuddyAccountSection";
 import { QoderAuthSection } from "@/components/providers/QoderAuthSection";
+import { RaccoonOAuthSection } from "@/components/providers/forms/RaccoonOAuthSection";
+import {
+  WorkBuddyOAuthSection,
+} from "@/components/providers/forms/WorkBuddyOAuthSection";
 import { useAuthOpenBrowser, writeAuthOpenBrowser } from "@/lib/authLoginLink";
 import type { AuthCenterTarget } from "@/lib/api";
 import { ToggleCard } from "@/components/settings/auth/ToggleCard";
@@ -77,6 +81,15 @@ const AUTH_CARD_RENDERERS: Record<
   ),
   xai_oauth: (helpSide) => (
     <XaiOAuthSection mode="manage" helpSide={helpSide} />
+  ),
+  raccoon_oauth: (helpSide) => (
+    <RaccoonOAuthSection mode="manage" helpSide={helpSide} />
+  ),
+  workbuddy_cn_oauth: (helpSide) => (
+    <WorkBuddyOAuthSection region="cn" mode="manage" helpSide={helpSide} />
+  ),
+  workbuddy_global_oauth: (helpSide) => (
+    <WorkBuddyOAuthSection region="global" mode="manage" helpSide={helpSide} />
   ),
   kimi_oauth: (helpSide) => <KimiAccountLogin helpSide={helpSide} />,
   dsh_account: (helpSide) => <DshAccountLogin helpSide={helpSide} />,

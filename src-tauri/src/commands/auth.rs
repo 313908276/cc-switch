@@ -6,12 +6,20 @@ use crate::commands::claude_account::ClaudeAccountState;
 use crate::commands::codebuddy_account::CodebuddyAccountState;
 use crate::commands::codex_oauth::CodexOAuthState;
 use crate::commands::copilot::CopilotAuthState;
+use crate::commands::raccoon_oauth::{map_raccoon_account, RaccoonOAuthState};
 use crate::commands::workbuddy_account::{run_workbuddy, WorkBuddyAccountState};
+use crate::commands::workbuddy_oauth::{
+    map_workbuddy_oauth_account, WorkbuddyCnOAuthState, WorkbuddyGlobalOAuthState,
+};
 use crate::commands::xai_oauth::XaiOAuthState;
 use crate::error::AppError;
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthError;
 use crate::proxy::providers::copilot_auth::{
     CopilotAuthError, GitHubAccount, GitHubDeviceCodeResponse,
+};
+use crate::proxy::providers::raccoon_oauth_auth::RACCOON_OAUTH_PROVIDER;
+use crate::proxy::providers::workbuddy_oauth_auth::{
+    WORKBUDDY_CN_OAUTH_PROVIDER, WORKBUDDY_GLOBAL_OAUTH_PROVIDER,
 };
 use crate::proxy::providers::xai_oauth_auth::{XaiOAuthAccount, XaiOAuthError};
 use crate::services::agy_account::AgyAccount;
@@ -88,6 +96,9 @@ fn ensure_auth_provider(auth_provider: &str) -> Result<&'static str, String> {
         AUTH_PROVIDER_GITHUB_COPILOT => Ok(AUTH_PROVIDER_GITHUB_COPILOT),
         AUTH_PROVIDER_CODEX_OAUTH => Ok(AUTH_PROVIDER_CODEX_OAUTH),
         AUTH_PROVIDER_XAI_OAUTH => Ok(AUTH_PROVIDER_XAI_OAUTH),
+        RACCOON_OAUTH_PROVIDER => Ok(RACCOON_OAUTH_PROVIDER),
+        WORKBUDDY_CN_OAUTH_PROVIDER => Ok(WORKBUDDY_CN_OAUTH_PROVIDER),
+        WORKBUDDY_GLOBAL_OAUTH_PROVIDER => Ok(WORKBUDDY_GLOBAL_OAUTH_PROVIDER),
         AUTH_PROVIDER_AGY_OAUTH => Ok(AUTH_PROVIDER_AGY_OAUTH),
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Ok(AUTH_PROVIDER_WORKBUDDY_ACCOUNT),
         AUTH_PROVIDER_CODEBUDDY_OAUTH => Ok(AUTH_PROVIDER_CODEBUDDY_OAUTH),
@@ -258,6 +269,9 @@ pub async fn auth_start_login(
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
     xai_state: State<'_, XaiOAuthState>,
+    raccoon_state: State<'_, RaccoonOAuthState>,
+    workbuddy_cn_state: State<'_, WorkbuddyCnOAuthState>,
+    workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
     agy_state: State<'_, AgyAccountState>,
     codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
@@ -407,6 +421,44 @@ pub async fn auth_start_login(
             })
         }
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Err(workbuddy_login_unsupported()),
+        RACCOON_OAUTH_PROVIDER => {
+            let start = raccoon_state
+                .0
+                .start_login_for_target(target_account_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(ManagedAuthDeviceCodeResponse {
+                provider: auth_provider.to_string(),
+                device_code: start.flow_id,
+                user_code: String::new(),
+                verification_uri: start.auth_url,
+                expires_in: start.expires_in,
+                interval: 2,
+                browser_opened: false,
+                login_surface: None,
+            })
+        }
+        WORKBUDDY_CN_OAUTH_PROVIDER | WORKBUDDY_GLOBAL_OAUTH_PROVIDER => {
+            let manager = if auth_provider == WORKBUDDY_CN_OAUTH_PROVIDER {
+                &workbuddy_cn_state.0
+            } else {
+                &workbuddy_global_state.0
+            };
+            let start = manager
+                .start_login_for_target(target_account_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(ManagedAuthDeviceCodeResponse {
+                provider: auth_provider.to_string(),
+                device_code: start.flow_id,
+                user_code: String::new(),
+                verification_uri: start.auth_url,
+                expires_in: start.expires_in,
+                interval: 2,
+                browser_opened: false,
+                login_surface: None,
+            })
+        }
         // 终端登录：打开终端跑 `codebuddy`，凭据文件变了就收录。已经登着号时先写登出标记，
         // CLI 才会直接进登录界面（见 `CodebuddyAccountManager::start_login`）。
         // 既没有用户码也没有授权页，device_code 放这次登录的 id。
@@ -453,6 +505,9 @@ pub async fn auth_poll_for_account(
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
     xai_state: State<'_, XaiOAuthState>,
+    raccoon_state: State<'_, RaccoonOAuthState>,
+    workbuddy_cn_state: State<'_, WorkbuddyCnOAuthState>,
+    workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
     agy_state: State<'_, AgyAccountState>,
     codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
@@ -505,6 +560,25 @@ pub async fn auth_poll_for_account(
                         .map(|account| map_xai_account(account, default_account_id.as_deref())))
                 }
                 Err(XaiOAuthError::AuthorizationPending) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        RACCOON_OAUTH_PROVIDER => {
+            // 内部细粒度锁保证并发安全，无需持有外层写锁跨网络换票
+            match raccoon_state.0.poll_for_token(&device_code).await {
+                Ok(account) => Ok(account.map(map_raccoon_account)),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        WORKBUDDY_CN_OAUTH_PROVIDER | WORKBUDDY_GLOBAL_OAUTH_PROVIDER => {
+            let manager = if auth_provider == WORKBUDDY_CN_OAUTH_PROVIDER {
+                &workbuddy_cn_state.0
+            } else {
+                &workbuddy_global_state.0
+            };
+            match manager.poll_for_token(&device_code).await {
+                Ok(account) => Ok(account
+                    .map(|account| map_workbuddy_oauth_account(account, auth_provider))),
                 Err(e) => Err(e.to_string()),
             }
         }
@@ -570,6 +644,7 @@ pub async fn auth_poll_for_account(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(rename_all = "camelCase")]
 pub async fn auth_cancel_login(
     app: tauri::AppHandle,
@@ -579,6 +654,9 @@ pub async fn auth_cancel_login(
     agy_state: State<'_, AgyAccountState>,
     codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
+    raccoon_state: State<'_, RaccoonOAuthState>,
+    workbuddy_cn_state: State<'_, WorkbuddyCnOAuthState>,
+    workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
 ) -> Result<bool, String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     let cancelled = match auth_provider {
@@ -591,6 +669,11 @@ pub async fn auth_cancel_login(
             .await
             .map_err(|e| e.to_string()),
         AUTH_PROVIDER_CLAUDE_OFFICIAL => Ok(claude_state.0.cancel_login(&device_code).await),
+        RACCOON_OAUTH_PROVIDER => Ok(raccoon_state.0.cancel_login(&device_code).await),
+        WORKBUDDY_CN_OAUTH_PROVIDER => Ok(workbuddy_cn_state.0.cancel_login(&device_code).await),
+        WORKBUDDY_GLOBAL_OAUTH_PROVIDER => {
+            Ok(workbuddy_global_state.0.cancel_login(&device_code).await)
+        }
         _ => Err("Login cancellation is only supported for Codex OAuth".to_string()),
     };
     if matches!(cancelled, Ok(false)) {
@@ -618,6 +701,9 @@ pub async fn auth_get_status(
     workbuddy_state: State<'_, WorkBuddyAccountState>,
     codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
+    raccoon_state: State<'_, RaccoonOAuthState>,
+    workbuddy_cn_state: State<'_, WorkbuddyCnOAuthState>,
+    workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
 ) -> Result<ManagedAuthStatus, String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
@@ -759,6 +845,41 @@ pub async fn auth_get_status(
                 uncollected_login: None,
             })
         }
+        RACCOON_OAUTH_PROVIDER => {
+            let status = raccoon_state.0.get_status().await;
+            Ok(ManagedAuthStatus {
+                provider: auth_provider.to_string(),
+                authenticated: status.authenticated,
+                default_account_id: status.default_account_id,
+                migration_error: None,
+                accounts: status
+                    .accounts
+                    .into_iter()
+                    .map(map_raccoon_account)
+                    .collect(),
+                uncollected_login: None,
+            })
+        }
+        WORKBUDDY_CN_OAUTH_PROVIDER | WORKBUDDY_GLOBAL_OAUTH_PROVIDER => {
+            let manager = if auth_provider == WORKBUDDY_CN_OAUTH_PROVIDER {
+                &workbuddy_cn_state.0
+            } else {
+                &workbuddy_global_state.0
+            };
+            let status = manager.get_status().await;
+            Ok(ManagedAuthStatus {
+                provider: auth_provider.to_string(),
+                authenticated: status.authenticated,
+                default_account_id: status.default_account_id,
+                migration_error: None,
+                uncollected_login: None,
+                accounts: status
+                    .accounts
+                    .into_iter()
+                    .map(|account| map_workbuddy_oauth_account(account, auth_provider))
+                    .collect(),
+            })
+        }
         AUTH_PROVIDER_CLAUDE_OFFICIAL => {
             let accounts = claude_state.0.list().await;
             Ok(ManagedAuthStatus {
@@ -780,7 +901,45 @@ pub async fn auth_remove_account(
     auth_provider: String,
     account_id: String,
     app_state: State<'_, AppState>,
+    raccoon_state: State<'_, RaccoonOAuthState>,
+    workbuddy_cn_state: State<'_, WorkbuddyCnOAuthState>,
+    workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
 ) -> Result<(), String> {
+    if auth_provider == RACCOON_OAUTH_PROVIDER {
+        raccoon_state
+            .0
+            .remove_account(&account_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        unbind_managed_accounts_in_db(
+            app_state.inner(),
+            RACCOON_OAUTH_PROVIDER,
+            std::slice::from_ref(&account_id),
+        )?;
+        crate::tray::schedule_tray_status_check(&app);
+        return Ok(());
+    }
+    if matches!(
+        auth_provider.as_str(),
+        WORKBUDDY_CN_OAUTH_PROVIDER | WORKBUDDY_GLOBAL_OAUTH_PROVIDER
+    ) {
+        let manager = if auth_provider == WORKBUDDY_CN_OAUTH_PROVIDER {
+            &workbuddy_cn_state.0
+        } else {
+            &workbuddy_global_state.0
+        };
+        manager
+            .remove_account(&account_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        unbind_managed_accounts_in_db(
+            app_state.inner(),
+            &auth_provider,
+            std::slice::from_ref(&account_id),
+        )?;
+        crate::tray::schedule_tray_status_check(&app);
+        return Ok(());
+    }
     let app_type =
         crate::services::provider::official_account_cards::app_for_auth_provider(&auth_provider)
             .ok_or_else(|| format!("Unsupported auth provider: {auth_provider}"))?;
@@ -901,6 +1060,9 @@ pub async fn auth_set_default_account(
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
     xai_state: State<'_, XaiOAuthState>,
+    raccoon_state: State<'_, RaccoonOAuthState>,
+    workbuddy_cn_state: State<'_, WorkbuddyCnOAuthState>,
+    workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
     agy_state: State<'_, AgyAccountState>,
     workbuddy_state: State<'_, WorkBuddyAccountState>,
     codebuddy_state: State<'_, CodebuddyAccountState>,
@@ -925,6 +1087,22 @@ pub async fn auth_set_default_account(
         AUTH_PROVIDER_XAI_OAUTH => {
             let auth_manager = xai_state.0.write().await;
             auth_manager
+                .set_default_account(&account_id)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        RACCOON_OAUTH_PROVIDER => raccoon_state
+            .0
+            .set_default_account(&account_id)
+            .await
+            .map_err(|e| e.to_string()),
+        WORKBUDDY_CN_OAUTH_PROVIDER | WORKBUDDY_GLOBAL_OAUTH_PROVIDER => {
+            let manager = if auth_provider == WORKBUDDY_CN_OAUTH_PROVIDER {
+                &workbuddy_cn_state.0
+            } else {
+                &workbuddy_global_state.0
+            };
+            manager
                 .set_default_account(&account_id)
                 .await
                 .map_err(|e| e.to_string())
@@ -981,6 +1159,7 @@ pub async fn auth_set_default_account(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(rename_all = "camelCase")]
 pub async fn auth_logout(
     app: tauri::AppHandle,
@@ -990,8 +1169,52 @@ pub async fn auth_logout(
     xai_state: State<'_, XaiOAuthState>,
     agy_state: State<'_, AgyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
+    raccoon_state: State<'_, RaccoonOAuthState>,
+    workbuddy_cn_state: State<'_, WorkbuddyCnOAuthState>,
+    workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
 ) -> Result<(), String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
+    if auth_provider == RACCOON_OAUTH_PROVIDER {
+        let ids: Vec<String> = raccoon_state
+            .0
+            .list_accounts()
+            .await
+            .into_iter()
+            .map(|account| account.id)
+            .collect();
+        // 只有凭据确实清空成功后才解绑卡片；解绑失败必须向调用方返回错误。
+        raccoon_state
+            .0
+            .clear_auth()
+            .await
+            .map_err(|e| e.to_string())?;
+        unbind_managed_accounts_in_db(app_state.inner(), RACCOON_OAUTH_PROVIDER, &ids)?;
+        crate::tray::schedule_tray_status_check(&app);
+        return Ok(());
+    }
+    if matches!(
+        auth_provider,
+        WORKBUDDY_CN_OAUTH_PROVIDER | WORKBUDDY_GLOBAL_OAUTH_PROVIDER
+    ) {
+        let manager = if auth_provider == WORKBUDDY_CN_OAUTH_PROVIDER {
+            &workbuddy_cn_state.0
+        } else {
+            &workbuddy_global_state.0
+        };
+        let ids: Vec<String> = manager
+            .list_accounts()
+            .await
+            .into_iter()
+            .map(|account| account.id)
+            .collect();
+        manager
+            .clear_auth()
+            .await
+            .map_err(|e| e.to_string())?;
+        unbind_managed_accounts_in_db(app_state.inner(), auth_provider, &ids)?;
+        crate::tray::schedule_tray_status_check(&app);
+        return Ok(());
+    }
     let result = match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
             let auth_manager = copilot_state.0.write().await;
@@ -1031,6 +1254,23 @@ pub async fn auth_logout(
         crate::commands::official_cards_sync::emit_official_cards_updated(&app, &app_type);
     }
     result
+}
+
+/// 账号删除/登出后，把 Claude 与 Codex 下绑定了这些账号的托管 OAuth 供应商卡改为跟随默认账号
+///（保留 providerType 与卡片本身，卡片随后自动使用对应区域的默认账号）。
+/// 在单个事务里只改原始 meta JSON 的 accountId，避免丢未知字段，失败向调用方传播。
+fn unbind_managed_accounts_in_db(
+    state: &AppState,
+    auth_provider: &str,
+    account_ids: &[String],
+) -> Result<(), String> {
+    state
+        .db
+        .unbind_managed_accounts(&[auth_provider], account_ids)
+        .map_err(|error| {
+            format!("账号已移除，但供应商解绑失败，请切换其他账号卡片或重试: {error}")
+        })?;
+    Ok(())
 }
 
 pub(crate) async fn logout_codex_oauth_with_switch_lock(

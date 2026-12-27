@@ -17,6 +17,8 @@ import CopilotCliQuotaFooter from "@/components/CopilotCliQuotaFooter";
 import CopilotQuotaFooter from "@/components/CopilotQuotaFooter";
 import CodexOauthQuotaFooter from "@/components/CodexOauthQuotaFooter";
 import XaiOauthQuotaFooter from "@/components/XaiOauthQuotaFooter";
+import RaccoonQuotaFooter from "@/components/RaccoonQuotaFooter";
+import WorkbuddyOauthQuotaFooter from "@/components/WorkBuddyQuotaFooter";
 import AgyAccountQuotaFooter from "@/components/AgyAccountQuotaFooter";
 import { ClaudeBoundAccountLine } from "@/components/providers/forms/ClaudeOfficialSection";
 import { GrokBoundAccountLine } from "@/components/providers/forms/GrokOfficialAccount";
@@ -63,6 +65,8 @@ import {
   CopilotAccountSubtitle,
   CopilotCliOfficialSubtitle,
   XaiAccountSubtitle,
+  RaccoonAccountSubtitle,
+  WorkBuddyAccountSubtitle,
 } from "./ProviderCardAccountLines";
 import { ProviderCardActions } from "./ProviderCardActions";
 import {
@@ -351,6 +355,24 @@ export function ProviderCard({
   // xAI OAuth (SuperGrok 反代)：额度经自管 OAuth token 自动显示，副标题同 Copilot / Codex OAuth 写账号
   const isXaiOauthProvider =
     provider.meta?.providerType === PROVIDER_TYPES.XAI_OAUTH;
+  const isRaccoonOauthProvider =
+    provider.meta?.providerType === PROVIDER_TYPES.RACCOON_OAUTH;
+  const raccoonAccountId = isRaccoonOauthProvider
+    ? resolveManagedAccountId(
+        provider.meta,
+        PROVIDER_TYPES.RACCOON_OAUTH,
+      )?.trim() || undefined
+    : undefined;
+  const workBuddyOauthProviderType =
+    provider.meta?.providerType === PROVIDER_TYPES.WORKBUDDY_CN_OAUTH ||
+    provider.meta?.providerType === PROVIDER_TYPES.WORKBUDDY_GLOBAL_OAUTH
+      ? provider.meta.providerType
+      : undefined;
+  const isWorkBuddyOauthProvider = Boolean(workBuddyOauthProviderType);
+  const workBuddyAccountId = workBuddyOauthProviderType
+    ? resolveManagedAccountId(provider.meta, workBuddyOauthProviderType)?.trim() ||
+      undefined
+    : undefined;
   // 绑了 xAI 账号的 Grok 官方卡额度也走 xai_oauth；副标题另由 GrokBoundAccountLine 显示
   const isXaiOauth = isXaiOauthProvider || Boolean(grokBoundAccountId);
   const xaiAccountId = isXaiOauthProvider
@@ -420,7 +442,12 @@ export function ProviderCard({
   // Copilot 额度由专用 footer 查询；展开判定必须复用脚本查询谓词，
   // 因为禁用的 React Query observer 仍会返回同 key 的旧缓存。
   const scriptUsageActive =
-    usageEnabled && !isOfficial && !isOfficialSubscriptionUsage && !isCopilot;
+    usageEnabled &&
+    !isOfficial &&
+    !isOfficialSubscriptionUsage &&
+    !isCopilot &&
+    !isRaccoonOauthProvider &&
+    !isWorkBuddyOauthProvider;
   const { data: usage } = useUsageQuery(provider.id, appId, {
     enabled: scriptUsageActive,
     autoQueryInterval,
@@ -500,16 +527,39 @@ export function ProviderCard({
   ) : (
     defaultUrlSubtitle
   );
-  const oauthSubtitle = isCopilot ? (
-    <CopilotAccountSubtitle
+  const raccoonSubtitle = isRaccoonOauthProvider ? (
+    <RaccoonAccountSubtitle
       providerName={provider.name}
-      accountId={copilotAccountId}
+      accountId={raccoonAccountId}
       manualNote={manualNote}
       planSuffix={planSuffix()}
       fallback={xaiSubtitle}
     />
   ) : (
     xaiSubtitle
+  );
+  const workBuddySubtitle = isWorkBuddyOauthProvider ? (
+    <WorkBuddyAccountSubtitle
+      providerName={provider.name}
+      providerType={workBuddyOauthProviderType}
+      accountId={workBuddyAccountId}
+      manualNote={manualNote}
+      planSuffix={planSuffix()}
+      fallback={raccoonSubtitle}
+    />
+  ) : (
+    raccoonSubtitle
+  );
+  const oauthSubtitle = isCopilot ? (
+    <CopilotAccountSubtitle
+      providerName={provider.name}
+      accountId={copilotAccountId}
+      manualNote={manualNote}
+      planSuffix={planSuffix()}
+      fallback={workBuddySubtitle}
+    />
+  ) : (
+    workBuddySubtitle
   );
   return (
     <div
@@ -673,6 +723,24 @@ export function ProviderCard({
                     }
                   />
                 ) : null
+              ) : isRaccoonOauthProvider ? (
+                <RaccoonQuotaFooter
+                  meta={provider.meta}
+                  inline={true}
+                  isCurrent={isCurrent}
+                  autoQueryInterval={
+                    provider.meta?.usage_script?.autoQueryInterval ?? 5
+                  }
+                />
+              ) : isWorkBuddyOauthProvider ? (
+                <WorkbuddyOauthQuotaFooter
+                  meta={provider.meta}
+                  inline={true}
+                  isCurrent={isCurrent}
+                  autoQueryInterval={
+                    provider.meta?.usage_script?.autoQueryInterval ?? 5
+                  }
+                />
               ) : appId === "workbuddy" && isWorkBuddyOfficial(provider) ? (
                 // 官方登录卡的额度按卡上绑定的账号查（只有 WorkBuddy 运行时当前账号能刷新）
                 <WorkBuddyQuotaFooter provider={provider} />
@@ -783,7 +851,9 @@ export function ProviderCard({
                 !isCopilotCliOfficial) ||
               isCopilot ||
               (isCodexOauth && !isBoundCodexOfficial) ||
-              (isXaiOauth && !grokBoundAccountId)
+              (isXaiOauth && !grokBoundAccountId) ||
+              isRaccoonOauthProvider ||
+              isWorkBuddyOauthProvider
                 ? undefined
                 : onConfigureUsage
                   ? () => onConfigureUsage(provider)

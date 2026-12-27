@@ -1463,6 +1463,7 @@ impl RequestForwarder {
         codex_upstream_format_out: &mut Option<CodexUpstreamFormat>,
     ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
         let started = tokio::time::Instant::now();
+        let raw_body_bytes = original_body.map(|b| b.raw_bytes().clone());
         // A rectified body cannot be recovered from the original wire bytes.
         // Keep it only on Copilot paths, which can retry after a 401.
         let rectified_replay = (original_body.is_none()
@@ -1478,6 +1479,7 @@ impl RequestForwarder {
             .forward_once(
                 attempt,
                 body,
+                raw_body_bytes.clone(),
                 codex_upstream_format_out,
                 started,
                 &mut retry_auto,
@@ -1497,6 +1499,7 @@ impl RequestForwarder {
             self.forward_once(
                 attempt,
                 body,
+                raw_body_bytes.clone(),
                 codex_upstream_format_out,
                 started,
                 &mut false,
@@ -1511,6 +1514,7 @@ impl RequestForwarder {
         &self,
         attempt: &Attempt<'_>,
         body: Value,
+        _raw_body_bytes: Option<Bytes>,
         codex_upstream_format_out: &mut Option<CodexUpstreamFormat>,
         attempt_started: tokio::time::Instant,
         retry_auto: &mut bool,
@@ -1526,6 +1530,21 @@ impl RequestForwarder {
         } = *attempt;
         *codex_upstream_format_out = None;
         self.set_last_outbound_model(None);
+
+        let is_workbuddy = provider.is_workbuddy_oauth();
+        let workbuddy_region = if provider.is_workbuddy_cn_oauth() {
+            Some(crate::proxy::providers::workbuddy_oauth_auth::WorkbuddyRegion::Cn)
+        } else if provider.is_workbuddy_global_oauth() {
+            Some(crate::proxy::providers::workbuddy_oauth_auth::WorkbuddyRegion::Global)
+        } else {
+            None
+        };
+        // WorkBuddy needs the material before body preparation (cache key uses uid).
+        let workbuddy_material = if is_workbuddy {
+            Some(self.workbuddy_auth_material(provider).await?)
+        } else {
+            None
+        };
 
         // 卡片选了上游流式模式（#10139、#8884）：在任何协议转换之前改 `stream`
         // （Gemini CLI 改端点），成功响应在下方还原成客户端要的形态。
@@ -1553,7 +1572,8 @@ impl RequestForwarder {
             .unwrap_or(false)
             && !provider.is_codex_oauth()
             && !provider.is_xai_oauth()
-            && !provider.is_github_copilot();
+            && !provider.is_github_copilot()
+            && !provider.is_raccoon_oauth();
 
         // GitHub Copilot API 使用 /chat/completions（无 /v1 前缀）
         let is_copilot = is_managed_copilot_request(app_type, provider, &base_url);
@@ -1579,7 +1599,12 @@ impl RequestForwarder {
         let codex_official_auth_passthrough = matches!(app_type, AppType::Codex)
             && super::providers::is_codex_official_provider(provider);
         let codex_stack_request = self.stack_request && matches!(app_type, AppType::Codex);
-        let mut quota_request = None;
+        // 聚合的统一模型名把请求分给「绑定了托管账号、但不是当前默认路由」的官方卡时，Codex
+        // 客户端手里没有这个账号的登录（登录属于路由那家，或只留在账号库里），没法透传：
+        // 改用账号自己的 token 注入。
+        let mut codex_official_injected_auth = false;
+        let mut codex_official_request_model: Option<String> = None;
+        let mut quota_request: Option<(String, Option<String>, Option<http::HeaderMap>)> = None;
 
         if codex_official_auth_passthrough {
             // 暂停使用官方登录时 Codex 带的是占位 Key，没有官方凭据可透传：本地拒绝并说明
@@ -1587,10 +1612,14 @@ impl RequestForwarder {
             if crate::settings::codex_proxy_without_official_login() {
                 return Err(ProxyError::CodexOfficialLoginPaused);
             }
-            let (expected_chatgpt_account_id, managed_session_matches) = match provider
+            let managed_account_id = provider
                 .meta
                 .as_ref()
                 .and_then(|meta| meta.managed_account_id_for("codex_oauth"))
+                .map(|account_id| account_id.trim().to_string())
+                .filter(|account_id| !account_id.is_empty());
+            let (expected_chatgpt_account_id, managed_session_matches) = match managed_account_id
+                .as_deref()
             {
                 Some(local_account_id) => {
                     let app_handle = self.app_handle.as_ref().ok_or_else(|| {
@@ -1599,7 +1628,7 @@ impl RequestForwarder {
                     let codex_state = app_handle.state::<CodexOAuthState>();
                     let chatgpt_account_id = codex_state
                         .0
-                        .chatgpt_account_id_for_account(&local_account_id)
+                        .chatgpt_account_id_for_account(local_account_id)
                         .await
                         .map_err(|error| {
                             ProxyError::AuthError(format!("Codex OAuth 账号解析失败: {error}"))
@@ -1607,7 +1636,7 @@ impl RequestForwarder {
                     let session_matches = match codex_bearer_access_token(headers) {
                         Some(access_token) => {
                             crate::codex_config::codex_live_auth_matches_managed_request(
-                                &local_account_id,
+                                local_account_id,
                                 access_token,
                             )
                             .map_err(|error| {
@@ -1620,21 +1649,36 @@ impl RequestForwarder {
                 }
                 None => (None, None),
             };
-            validate_codex_official_authorization(
+            let authorization = validate_codex_official_authorization(
                 headers,
                 provider,
                 expected_chatgpt_account_id.as_deref(),
                 managed_session_matches,
-            )?;
-            if method == http::Method::POST {
-                let token = codex_bearer_access_token(headers).ok_or_else(|| {
-                    ProxyError::AuthError(
-                        "Codex official route requires a bearer token".to_string(),
-                    )
-                })?;
-                let request_model = body.get("model").and_then(|value| value.as_str());
-                super::codex_quota_protection::admit(token, headers, request_model).await?;
-                quota_request = Some((token, request_model.map(str::to_owned)));
+            );
+            let request_model = body.get("model").and_then(|value| value.as_str());
+            match authorization {
+                Ok(()) => {
+                    if method == http::Method::POST {
+                        let token = codex_bearer_access_token(headers).ok_or_else(|| {
+                            ProxyError::AuthError(
+                                "Codex official route requires a bearer token".to_string(),
+                            )
+                        })?;
+                        super::codex_quota_protection::admit(token, headers, request_model).await?;
+                        quota_request =
+                            Some((token.to_string(), request_model.map(str::to_owned), None));
+                    }
+                }
+                // 聚合分流到托管账号的官方卡：客户端没有带这个账号的登录，用账号自己的
+                // token 注入（见下方 `codex_official_injected_auth`）。普通路由保持原来的
+                // 校验，避免在用户没选这张卡时悄悄换成另一个账号的凭据。
+                Err(error) if !codex_stack_request || managed_account_id.is_none() => {
+                    return Err(error);
+                }
+                Err(_) => {
+                    codex_official_injected_auth = true;
+                    codex_official_request_model = request_model.map(str::to_owned);
+                }
             }
         }
 
@@ -2416,7 +2460,7 @@ impl RequestForwarder {
         // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
         // 默认使用空白名单，过滤所有 _ 前缀字段
         let mut filtered_body = request_body;
-        if !is_copilot {
+        if !is_copilot && !is_workbuddy {
             if let Some(overrides) = provider
                 .meta
                 .as_ref()
@@ -2432,8 +2476,46 @@ impl RequestForwarder {
                 privacy_dirty |= apply_local_proxy_body_overrides(&mut filtered_body, overrides);
             }
         }
-        // 请求体到这里定稿；之后只读不改（日志哈希、序列化）
-        let mut filtered_body = prepare_upstream_request_body(filtered_body);
+        if provider.is_raccoon_oauth() && !is_workbuddy {
+            super::providers::raccoon_oauth_auth::sanitize_raccoon_chat_request(&mut filtered_body);
+        }
+        // WorkBuddy: serialize the transformed body and run the lexeme-preserving
+        // RawJson pipeline (stream:true, token cleanup, thinking, cache key).
+        let workbuddy_prepared = if is_workbuddy {
+            let model = filtered_body
+                .get("model")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .to_string();
+            let uid = workbuddy_material
+                .as_ref()
+                .map(|m| m.uid.as_str())
+                .unwrap_or("");
+            let serialized = serde_json::to_vec(&filtered_body).map_err(|e| {
+                ProxyError::Internal(format!("Failed to serialize WorkBuddy request body: {e}"))
+            })?;
+            let conversation =
+                crate::proxy::providers::workbuddy_protocol::conversation_key(&serialized);
+            let cache_key =
+                crate::proxy::providers::workbuddy_protocol::build_cache_key(uid, &conversation);
+            let opts = crate::proxy::providers::workbuddy_protocol::PrepareOptions {
+                model,
+                cache_key,
+                global: workbuddy_region
+                    == Some(crate::proxy::providers::workbuddy_oauth_auth::WorkbuddyRegion::Global),
+                ..Default::default()
+            };
+            Some(crate::proxy::providers::workbuddy_protocol::prepare_body(
+                &serialized,
+                &opts,
+            ))
+        } else {
+            None
+        };
+        if !is_workbuddy {
+            // 请求体到这里定稿；之后只读不改（日志哈希、序列化）
+            filtered_body = prepare_upstream_request_body(filtered_body);
+        }
         if privacy_dirty {
             self.apply_privacy_filter(app_type, &mut filtered_body, "upstream");
         }
@@ -2483,6 +2565,7 @@ impl RequestForwarder {
         // 获取认证头（提前准备，用于内联替换），同时保留仅用于日志脱敏的
         // 精确认证材料。实际日志永远不输出这些值。
         let mut log_secrets: Vec<String> = Vec::new();
+        let mut raccoon_used_token: Option<(String, String)> = None;
         let mut auth_headers = if let Some(mut auth) = adapter.extract_auth(provider) {
             // GitHub Copilot 特殊处理：从 CopilotAuthManager 获取真实 token
             if auth.strategy == AuthStrategy::GitHubCopilot {
@@ -2508,6 +2591,12 @@ impl RequestForwarder {
                 auth = AuthInfo::new(token, AuthStrategy::XaiOAuth);
             }
 
+            if auth.strategy == AuthStrategy::RaccoonOAuth {
+                let (token, account_id) = self.raccoon_oauth_access_token(provider).await?;
+                raccoon_used_token = Some((account_id, token.clone()));
+                auth = AuthInfo::new(token, AuthStrategy::RaccoonOAuth);
+            }
+
             for secret in std::iter::once(&auth.api_key).chain(auth.access_token.iter()) {
                 if !secret.is_empty() && !log_secrets.contains(secret) {
                     log_secrets.push(secret.clone());
@@ -2518,6 +2607,33 @@ impl RequestForwarder {
         } else {
             Vec::new()
         };
+
+        // 聚合分流到托管账号的官方卡、客户端手里没有它的登录：用账号自己的 token 注入，
+        // 覆盖客户端带来的占位凭据，并把 workspace（chatgpt-account-id）换成这个账号的。
+        if codex_official_injected_auth {
+            let (token, account_id) = self.codex_oauth_access_token(provider).await?;
+            if !token.is_empty() && !log_secrets.contains(&token) {
+                log_secrets.push(token.clone());
+            }
+            auth_headers =
+                adapter.get_auth_headers(&AuthInfo::new(token.clone(), AuthStrategy::Bearer))?;
+            if method == http::Method::POST {
+                let mut quota_headers = headers.clone();
+                if let Some(account) = account_id.as_deref() {
+                    if let Ok(value) = http::HeaderValue::from_str(account) {
+                        quota_headers.insert("chatgpt-account-id", value);
+                    }
+                }
+                let request_model = codex_official_request_model.as_deref();
+                super::codex_quota_protection::admit(&token, &quota_headers, request_model).await?;
+                quota_request = Some((
+                    token,
+                    codex_official_request_model.clone(),
+                    Some(quota_headers),
+                ));
+            }
+            codex_oauth_account_id = account_id;
+        }
 
         let codex_oauth_session_headers =
             if should_send_codex_oauth_session_headers && self.session_client_provided {
@@ -2611,36 +2727,64 @@ impl RequestForwarder {
             codex_anthropic_one_m,
         );
 
-        let mut ordered_headers = OutboundHeaderPlan {
-            upstream_host,
-            auth_headers: &auth_headers,
-            codex_official_auth_passthrough,
-            codex_impersonate_claude_code,
-            codex_responses_to_anthropic,
-            codex_responses_to_gemini_native,
-            codex_unmanaged_upstream: matches!(app_type, AppType::Codex)
-                && !provider.is_codex_oauth(),
-            force_identity_encoding,
-            is_copilot,
-            custom_user_agent,
-            opencode_fallback_user_agent,
-            anthropic_beta_value,
-            should_send_anthropic_headers,
-            codex_oauth_session_headers,
-            copilot_auto_session_token: auto_route
-                .as_ref()
-                .map(|route| http::HeaderValue::from_str(&route.session_token))
-                .transpose()
-                .map_err(|_| {
-                    ProxyError::ConfigError("Invalid Copilot Auto session token".into())
-                })?,
-        }
-        .build(headers);
+        let mut ordered_headers = if is_workbuddy {
+            let meta = crate::proxy::providers::workbuddy_protocol::WorkbuddyChatMeta::from_body(
+                workbuddy_prepared.as_deref().unwrap_or(&[]),
+            );
+            let wb_headers = crate::proxy::providers::workbuddy_protocol::build_chat_headers(
+                workbuddy_region.unwrap(),
+                workbuddy_material.as_ref(),
+                &meta,
+            );
+            let mut map = http::HeaderMap::new();
+            for (name, value) in wb_headers {
+                if let (Ok(name), Ok(value)) = (
+                    http::HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes()),
+                    http::HeaderValue::from_str(&value),
+                ) {
+                    map.insert(name, value);
+                }
+            }
+            map.insert(
+                http::header::ACCEPT_ENCODING,
+                http::HeaderValue::from_static("identity"),
+            );
+            map
+        } else {
+            OutboundHeaderPlan {
+                upstream_host,
+                auth_headers: &auth_headers,
+                codex_official_auth_passthrough,
+                codex_official_injected_auth,
+                codex_impersonate_claude_code,
+                codex_responses_to_anthropic,
+                codex_responses_to_gemini_native,
+                codex_unmanaged_upstream: matches!(app_type, AppType::Codex)
+                    && !provider.is_codex_oauth(),
+                force_identity_encoding,
+                is_copilot,
+                custom_user_agent,
+                opencode_fallback_user_agent,
+                anthropic_beta_value,
+                should_send_anthropic_headers,
+                codex_oauth_session_headers,
+                copilot_auto_session_token: auto_route
+                    .as_ref()
+                    .map(|route| http::HeaderValue::from_str(&route.session_token))
+                    .transpose()
+                    .map_err(|_| {
+                        ProxyError::ConfigError("Invalid Copilot Auto session token".into())
+                    })?,
+            }
+            .build(headers)
+        };
 
         // 序列化请求体。GET/HEAD 是 idempotent/safe 方法，按 HTTP 语义不应携带 body；
         // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
         let body_bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
             Vec::new()
+        } else if let Some(prepared) = &workbuddy_prepared {
+            prepared.clone()
         } else {
             serde_json::to_vec(&filtered_body).map_err(|e| {
                 ProxyError::Internal(format!("Failed to serialize request body: {e}"))
@@ -2661,7 +2805,7 @@ impl RequestForwarder {
                 .meta
                 .as_ref()
                 .and_then(|meta| meta.local_proxy_request_overrides.as_ref()),
-            is_copilot,
+            is_copilot || is_workbuddy,
         );
 
         if matches!(app_type, AppType::Agy) {
@@ -2731,6 +2875,20 @@ impl RequestForwarder {
             is_copilot,
         );
 
+        // Raccoon 本地未到期但上游提前吊销 access_token 时会返回 401：保留一份原始头/体快照用于强制刷新后重发。
+        let raccoon_401_retry = if provider.is_raccoon_oauth() {
+            raccoon_used_token.as_ref().map(|(account_id, used_token)| {
+                (
+                    account_id.clone(),
+                    used_token.clone(),
+                    ordered_headers.clone(),
+                    body_bytes.clone(),
+                )
+            })
+        } else {
+            None
+        };
+
         let mut response = self
             .send_upstream(
                 &url,
@@ -2747,10 +2905,10 @@ impl RequestForwarder {
 
         // Official responses (errors included) carry the account's usage headers;
         // they feed the next request's quota check without an extra lookup.
-        if let Some((token, request_model)) = &quota_request {
+        if let Some((token, request_model, quota_headers)) = &quota_request {
             super::codex_quota_protection::observe_response(
                 token,
-                headers,
+                quota_headers.as_ref().unwrap_or(headers),
                 request_model.as_deref(),
                 response.headers(),
             );
@@ -2799,6 +2957,84 @@ impl RequestForwarder {
             }
         }
 
+        // Raccoon 对话上游 401：强制刷新一次并用新 token 重发（仅一次，不进入故障转移换卡）。
+        if response.status() == http::StatusCode::UNAUTHORIZED {
+            if let Some((account_id, used_token, mut retry_headers, retry_body)) = raccoon_401_retry
+            {
+                log::warn!("[RaccoonOAuth] 对话上游返回 401，强制刷新 access_token 后重试一次");
+                let fresh_token = self
+                    .raccoon_oauth_refresh_after_401(&account_id, &used_token)
+                    .await?;
+                for (name, value) in adapter
+                    .get_auth_headers(&AuthInfo::new(fresh_token, AuthStrategy::RaccoonOAuth))?
+                {
+                    retry_headers.insert(name, value);
+                }
+                response = self
+                    .send_upstream(
+                        &url,
+                        &target_for_log,
+                        method,
+                        retry_headers,
+                        extensions,
+                        retry_body,
+                        request_is_streaming,
+                        preserve_exact_header_case,
+                        auto_deadline,
+                    )
+                    .await?;
+            }
+        }
+
+        // WorkBuddy 对话上游 401：强制刷新完整凭据并用新 material 重建全部 header 后重发（仅一次）。
+        if is_workbuddy && response.status() == http::StatusCode::UNAUTHORIZED {
+            if let Some(material) = &workbuddy_material {
+                log::warn!("[WorkBuddyOAuth] 对话上游返回 401，强制刷新凭据后重试一次");
+                let fresh = self
+                    .workbuddy_refresh_after_401(
+                        provider,
+                        &material.account_id,
+                        &material.access_token,
+                    )
+                    .await?;
+                let meta =
+                    crate::proxy::providers::workbuddy_protocol::WorkbuddyChatMeta::from_body(
+                        workbuddy_prepared.as_deref().unwrap_or(&[]),
+                    );
+                let wb_headers = crate::proxy::providers::workbuddy_protocol::build_chat_headers(
+                    workbuddy_region.unwrap(),
+                    Some(&fresh),
+                    &meta,
+                );
+                let mut retry_headers = http::HeaderMap::new();
+                for (name, value) in wb_headers {
+                    if let (Ok(name), Ok(value)) = (
+                        http::HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes()),
+                        http::HeaderValue::from_str(&value),
+                    ) {
+                        retry_headers.insert(name, value);
+                    }
+                }
+                retry_headers.insert(
+                    http::header::ACCEPT_ENCODING,
+                    http::HeaderValue::from_static("identity"),
+                );
+                response = self
+                    .send_upstream(
+                        &url,
+                        &target_for_log,
+                        method,
+                        retry_headers,
+                        extensions,
+                        workbuddy_prepared.clone().unwrap_or_default(),
+                        request_is_streaming,
+                        preserve_exact_header_case,
+                        auto_deadline,
+                    )
+                    .await?;
+            }
+        }
+
         // 检查响应状态
         let status = response.status();
 
@@ -2820,8 +3056,11 @@ impl RequestForwarder {
         }
 
         if status.is_success() {
-            let mut response = self
-                .validate_success_response(
+            let mut response = if is_workbuddy {
+                self.validate_workbuddy_success_response(response, client_streaming)
+                    .await?
+            } else {
+                self.validate_success_response(
                     response,
                     request_is_streaming,
                     codex_responses_to_anthropic,
@@ -2829,7 +3068,8 @@ impl RequestForwarder {
                     opaque_state_request.as_ref(),
                     auto_deadline,
                 )
-                .await?;
+                .await?
+            };
             if let Some(wire) = stream_mode_wire {
                 response = upstream_stream_mode::restore_client_shape(
                     response,
@@ -2870,6 +3110,14 @@ impl RequestForwarder {
         // would silently move the conversation off the selected Grok account
         // and poison the provider's health state for an account-level issue.
         if provider.is_xai_oauth() && matches!(error, ProxyError::AuthError(_)) {
+            return ErrorCategory::NonRetryable;
+        }
+
+        if provider.is_raccoon_oauth() && matches!(error, ProxyError::AuthError(_)) {
+            return ErrorCategory::NonRetryable;
+        }
+
+        if provider.is_workbuddy_oauth() && matches!(error, ProxyError::AuthError(_)) {
             return ErrorCategory::NonRetryable;
         }
 

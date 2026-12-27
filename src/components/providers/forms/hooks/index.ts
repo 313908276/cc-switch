@@ -20,6 +20,8 @@ export { useZcodeFormState } from "./useZcodeFormState";
 export { useCopilotAuth } from "./useCopilotAuth";
 export { useCodexOauth } from "./useCodexOauth";
 export { useXaiOauth } from "./useXaiOauth";
+export { useRaccoonOauth } from "./useRaccoonOauth";
+export { useWorkBuddyOauth } from "./useWorkBuddyOauth";
 export {
   useDraftEditorProjection,
   type EditorBaseChange,

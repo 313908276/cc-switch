@@ -12,6 +12,7 @@ import type {
   ProxyStackWriteError,
   ProxyTakeoverStatus,
   StackRoleBindings,
+  StackModelAlias,
 } from "@/types/proxy";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { getAppLabel } from "@/config/appConfig";
@@ -180,6 +181,81 @@ export function useSetProxyStackMember() {
 }
 
 /**
+ * 启用 / 停用一家聚合成员（仍留在名单里）。停用后不发布它的模型，统一模型名分流和直接
+ * 指向它的请求都不再走它；默认那家不能停用。保存后按后端状态重新显示。
+ */
+export function useSetProxyStackMemberDisabled() {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+
+  return useMutation({
+    mutationFn: ({
+      appType,
+      providerId,
+      disabled,
+    }: {
+      appType: string;
+      providerId: string;
+      providerName: string;
+      disabled: boolean;
+    }) => proxyApi.setProxyStackMemberDisabled(appType, providerId, disabled),
+    onSuccess: (notice, variables) => {
+      const message = variables.disabled
+        ? t("provider.stackMemberDisabled", {
+            name: variables.providerName,
+            defaultValue: "已停用「{{name}}」，后续请求分流不再走它",
+          })
+        : t("provider.stackMemberEnabled", {
+            name: variables.providerName,
+            defaultValue: "已启用「{{name}}」，重新参与请求分流",
+          });
+      const stackOptions = {
+        description: t("provider.stackReselectHint"),
+        closeButton: true,
+      };
+      if (
+        appHas(variables.appType, "desktopApp") &&
+        appHas(variables.appType, "restartToApply")
+      ) {
+        showDesktopRestartableToast({
+          app: variables.appType as AppId,
+          message,
+          t,
+          options: stackOptions,
+          queryClient,
+          requireRunning: false,
+          appendRestartHint:
+            variables.appType !== "codex" &&
+            variables.appType !== "claude-desktop",
+        });
+      } else {
+        toast.success(message, stackOptions);
+      }
+      if (notice) {
+        toast.warning(t(`provider.${notice}`), { closeButton: true });
+      }
+    },
+    onError: (error: unknown) => {
+      if (isStackWriteError(error) && error.partial) {
+        toast.warning(t("provider.stackPartial"), {
+          description: error.message,
+          closeButton: true,
+        });
+        return;
+      }
+      toast.error(
+        t("provider.stackFailed", { error: extractErrorMessage(error) }),
+      );
+    },
+    onSettled: (_data, _error, variables) => {
+      queryClient.invalidateQueries({
+        queryKey: ["providers", variables.appType],
+      });
+    },
+  });
+}
+
+/**
  * 保存 Claude Code 聚合的四档模型绑定（一次提交；缺的档跟随当前默认供应商）。
  * Claude Code 运行中就会读到改过的 settings.json，立即生效。失败和增删 Stack 模型一样
  * 分两种：什么都没改（弹后端的错误），已部分写入（下次操作或重启 CC Switch 时补完）。
@@ -223,6 +299,68 @@ export function useSetProxyStackRoleBindings() {
       }
       toast.error(
         t("provider.roleBindingsFailed", {
+          error: extractErrorMessage(error),
+        }),
+      );
+    },
+    onSettled: (_data, error, variables) => {
+      if (error) {
+        queryClient.invalidateQueries({
+          queryKey: ["providers", variables.appType],
+        });
+      }
+    },
+  });
+}
+
+/** 聚合模式统一模型名（别名）面板的数据：当前配置 + 所有可选来源模型。 */
+export function useStackModelAliases(appType: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["providers", appType, "stack-aliases"] as const,
+    queryFn: () => proxyApi.getStackModelAliases(appType),
+    enabled,
+  });
+}
+
+/**
+ * 保存统一模型名（别名）：对外只发布统一名，被收录的成员模型从客户端模型列表里隐藏，
+ * 请求按成员轮流分流。失败和增删 Stack 模型一样分两种（什么都没改 / 已部分写入）。
+ */
+export function useSetStackModelAliases() {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+
+  return useMutation({
+    mutationFn: ({
+      appType,
+      aliases,
+    }: {
+      appType: string;
+      aliases: StackModelAlias[];
+    }) => proxyApi.setStackModelAliases(appType, aliases),
+    onSuccess: async (_data, variables) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["providers", variables.appType],
+      });
+      toast.success(
+        t("mode.stackAliases.saved", { defaultValue: "统一模型名已保存" }),
+        {
+          description: t("provider.stackReselectHint"),
+          closeButton: true,
+        },
+      );
+    },
+    onError: (error: unknown) => {
+      if (isStackWriteError(error) && error.partial) {
+        toast.warning(t("provider.stackPartial"), {
+          description: error.message,
+          closeButton: true,
+        });
+        return;
+      }
+      toast.error(
+        t("mode.stackAliases.saveFailed", {
+          defaultValue: "保存统一模型名失败：{{error}}",
           error: extractErrorMessage(error),
         }),
       );

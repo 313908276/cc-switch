@@ -486,6 +486,9 @@ export function loginAccountKey(
   if (type === "github_copilot") return "github";
   if (type === "codex_oauth") return "chatgpt";
   if (type === "xai_oauth") return "xai";
+  if (type === "raccoon_oauth") return "raccoon";
+  if (type === "workbuddy_cn_oauth") return "workbuddy";
+  if (type === "workbuddy_global_oauth") return "workbuddy";
   switch (appId) {
     case "codex":
       return "chatgpt";

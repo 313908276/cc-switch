@@ -632,6 +632,31 @@ pub(crate) fn rows_for_switch(login: &Result<OfficialLogin, OfficialSkip>) -> Na
     rows
 }
 
+/// 统一模型名候选用的官方模型行。不联网、不跑命令行：先用缓存里本机 Codex 当前登录身份
+/// 的官方列表，没有就取缓存里最近写入的一条，再没有就用 Codex 自带的列表（或内置的
+/// gpt-5.5）。给「非默认路由的官方卡」列出可选来源模型：默认路由的官方卡走的是已发布的
+/// 目录里的官方行（见 `codex_direct::published_official_alias_models`）。
+pub(crate) fn alias_candidate_rows() -> Vec<Value> {
+    let live_auth =
+        crate::config::read_json_file::<Value>(&crate::codex_config::get_codex_auth_path()).ok();
+    let cache = read_cache();
+    let live_identity = live_auth
+        .as_ref()
+        .and_then(|auth| OfficialLogin::of(auth).ok())
+        .map(|login| login.identity);
+    let entry = live_identity
+        .and_then(|identity| cache.get(&identity).cloned())
+        .or_else(|| cache.into_values().max_by_key(|entry| entry.fetched_at));
+    if let Some(entry) = entry {
+        if let Some(rows) = normalize_codex_native_rows(entry.models) {
+            if has_listed_model(&rows) {
+                return rows;
+            }
+        }
+    }
+    crate::codex_config::codex_openai_official_models()
+}
+
 /// 能用的官方列表。
 enum Official {
     Listed(NativeRows),

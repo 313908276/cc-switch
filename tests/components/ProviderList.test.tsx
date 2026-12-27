@@ -206,6 +206,7 @@ describe("ProviderList Component", () => {
       failoverOn: false,
       queue: [],
       stackMembers: new Map(),
+      stackDisabled: new Set(),
       routingReason: () => "",
       serviceRunning: false,
       actions: {
@@ -219,6 +220,7 @@ describe("ProviderList Component", () => {
         stackAdd: vi.fn(),
         stackRemove: vi.fn(),
         stackSetDefault: vi.fn(),
+        stackSetDisabled: vi.fn(),
       },
       ...overrides,
     };

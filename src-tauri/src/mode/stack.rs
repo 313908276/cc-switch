@@ -18,7 +18,8 @@
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{LazyLock, Mutex as StdMutex};
 
 use crate::app_config::AppType;
 use crate::database::Database;
@@ -29,7 +30,7 @@ use crate::provider::{ClaudeStackModel, Provider};
 use crate::proxy::model_mapper::strip_one_m_suffix_for_upstream;
 use crate::services::provider::codex_client_catalog::StaleClients;
 
-use super::state::{self, StackRoleBindings, StackRoleTarget, StackState};
+use super::state::{self, ModelAlias, StackRoleBindings, StackRoleTarget, StackState};
 
 /// Claude Code 的 Stack 模型 id：`ccs-claude-<key>--<model>`。id 里要有 `claude` 才进
 /// `/model` 选择器，不以 `claude-` 开头 MAX 窗口才生效。
@@ -49,6 +50,46 @@ const DESKTOP_PREFIX: &str = "claude-fable-ccs-";
 const AGY_PREFIX: &str = "ccs-";
 const AGY_SEPARATOR: &str = "--";
 const DESKTOP_CODE_DIGITS: usize = 6;
+
+/// 统一模型名（别名）在 id 里占用的 key：`slug` 只会生成 `[a-z0-9-]`，永远撞不上。
+/// Claude：`ccs-claude-_alias--<名字>`；Codex：`ccs-_alias/<名字>`。
+pub const ALIAS_KEY: &str = "_alias";
+
+/// 别名分流的轮询游标：按「应用 + 统一模型名」记录下一次从哪个成员开始。
+static ALIAS_CURSORS: LazyLock<StdMutex<HashMap<String, usize>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+fn next_alias_cursor(app: &AppType, alias_name: &str, len: usize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    let key = format!("{}|{}", app.as_str(), alias_name);
+    let mut cursors = ALIAS_CURSORS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let slot = cursors.entry(key).or_insert(0);
+    let index = *slot % len;
+    *slot = slot.wrapping_add(1);
+    index
+}
+
+/// 校验统一模型名：1–64 个字符，只允许 ASCII 字母、数字和 `- _ . :`。
+pub fn validate_alias_name(name: &str) -> Result<(), &'static str> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("统一模型名不能为空");
+    }
+    if name.chars().count() > 64 {
+        return Err("统一模型名最长 64 个字符");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    {
+        return Err("统一模型名只能包含字母、数字和 - _ . :");
+    }
+    Ok(())
+}
 
 /// key 的最大长度：只是为了模型 id 不至于太长。
 const KEY_MAX_LEN: usize = 24;
@@ -605,6 +646,8 @@ pub struct Member {
     pub key: String,
     /// 这家是路由那家（默认），见 [`is_published`]。
     pub route: bool,
+    /// 已停用：仍在名单里，但不发布模型、不参与请求分流。
+    pub disabled: bool,
     /// 发布给客户端的模型 id。
     pub model_ids: Vec<String>,
     /// Antigravity：这家作为成员发布不了模型的原因（[`agy_unpublished_reason`]），默认那家不算。
@@ -639,6 +682,7 @@ pub fn members(
             None => continue,
         };
         let route = route == Some(id.as_str());
+        let disabled = stack.is_disabled(id);
         let model_ids = model_ids_of(app, key, &provider, route, route_protocol);
         let unpublished = match app {
             AppType::Agy if !route => agy_unpublished_reason(&provider, route_protocol),
@@ -648,6 +692,7 @@ pub fn members(
             key: key.to_string(),
             provider,
             route,
+            disabled,
             model_ids,
             unpublished,
         });
@@ -680,7 +725,7 @@ pub fn route_protocol(
 /// 路由那家照常发布；名单都保留。契约、Codex 目录、Claude Code 的模型发现和给前端的名单都按
 /// 这一条算。
 pub fn is_published(member: &Member) -> bool {
-    !member.route || !member.model_ids.is_empty()
+    !member.disabled && (!member.route || !member.model_ids.is_empty())
 }
 
 /// 发布 Stack 模型的成员（按名单顺序，见 [`is_published`]）。Stack 模式关着（路由模式）时
@@ -701,10 +746,55 @@ pub fn published_members(
 
 /// Claude 的这些成员发布给客户端的模型，按名单顺序。
 pub fn claude_published(members: &[Member]) -> Vec<StackModel> {
-    members
+    claude_published_with_aliases(members, &[])
+}
+
+/// Claude 发布的模型：被统一模型名（别名）收录的成员模型从列表里隐藏，别名本身作为
+/// 一个模型追加在最后（id 使用保留的 `_alias` key，选中后按成员轮流分流）。
+pub fn claude_published_with_aliases(
+    members: &[Member],
+    aliases: &[ModelAlias],
+) -> Vec<StackModel> {
+    let claimed: std::collections::HashSet<(String, String)> = aliases
         .iter()
-        .flat_map(|member| claude_models(&member.key, &member.provider))
-        .collect()
+        .flat_map(|alias| alias.members.iter())
+        .map(|member| {
+            (
+                member.provider_id.clone(),
+                strip_one_m_suffix_for_upstream(member.model.trim())
+                    .trim()
+                    .to_string(),
+            )
+        })
+        .collect();
+    let mut published: Vec<StackModel> = Vec::new();
+    for member in members {
+        for model in claude_models(&member.key, &member.provider) {
+            let normalized = strip_one_m_suffix_for_upstream(model.upstream.trim())
+                .trim()
+                .to_string();
+            if claimed.contains(&(member.provider.id.clone(), normalized)) {
+                continue;
+            }
+            published.push(model);
+        }
+    }
+    for alias in aliases {
+        let name = alias.name.trim();
+        if name.is_empty() || alias.members.is_empty() {
+            continue;
+        }
+        published.push(StackModel {
+            id: encode(&AppType::Claude, ALIAS_KEY, name, false),
+            upstream: name.to_string(),
+            name: name.to_string(),
+            display_name: name.to_string(),
+            description: format!("统一模型 · {} 个来源", alias.members.len()),
+            one_m: false,
+            window: CLAUDE_DEFAULT_WINDOW,
+        });
+    }
+    published
 }
 
 /// 未绑定的 Claude Code 档位用默认那家（路由）的哪个模型。路由那家不在发布的成员里或没有
@@ -864,12 +954,11 @@ pub fn claude_published_now(db: &Database) -> Result<Vec<StackModel>, AppError> 
         return Ok(Vec::new());
     }
     let stack = state::stack(&store, app.as_str())?;
-    Ok(claude_published(&published_members(
-        db,
-        &app,
-        &stack,
-        mode.proxy_route.as_deref(),
-    )?))
+    let members = published_members(db, &app, &stack, mode.proxy_route.as_deref())?;
+    Ok(claude_published_with_aliases(
+        &members,
+        &stack.enabled_aliases(),
+    ))
 }
 
 /// Claude Desktop 现在发布的 Stack 模型（`/v1/models` 用）：同 [`claude_published_now`]。
@@ -923,6 +1012,8 @@ pub enum StackMiss {
     Unknown,
     /// 这家已经从 Stack 名单移除。
     Removed,
+    /// 这家在 Stack 名单里，但已被用户停用：不发布模型，也不接请求。
+    Disabled,
     /// 这家已经从 CC Switch 删除。
     Deleted,
     /// Antigravity：仍在名单里，但这家现在只能直连。
@@ -943,6 +1034,9 @@ impl StackMiss {
             ),
             Self::Removed => format!(
                 "聚合的模型 {model} 已从 CC Switch 移除，请在模型列表里重新选择 (Aggregated model {model} was removed from CC Switch; pick a model from the model list again)"
+            ),
+            Self::Disabled => format!(
+                "聚合的模型 {model} 对应的供应商已停用，启用后才能在模型列表里选择 (The provider of aggregated model {model} is disabled; enable it to use this model again)"
             ),
             Self::Deleted => format!(
                 "聚合的模型 {model} 对应的供应商已删除，请在模型列表里重新选择 (The provider of aggregated model {model} was deleted; pick a model from the model list again)"
@@ -984,6 +1078,9 @@ pub fn resolve(
         return Ok(Resolved::Miss(StackMiss::StackOff));
     }
     let stack = state::stack(store, app.as_str())?;
+    if key == ALIAS_KEY {
+        return resolve_alias(db, app, &stack, model_part, model);
+    }
     let Some(provider_id) = stack.keys.get(key) else {
         return Ok(Resolved::Miss(StackMiss::Unknown));
     };
@@ -993,6 +1090,9 @@ pub fn resolve(
     };
     if !stack.is_member(provider_id) {
         return Ok(Resolved::Miss(StackMiss::Removed));
+    }
+    if stack.is_disabled(provider_id) {
+        return Ok(Resolved::Miss(StackMiss::Disabled));
     }
     if *app == AppType::Agy {
         // 已有会话仍可能携带这家改成只能直连之前发布的 id。
@@ -1030,6 +1130,83 @@ pub fn resolve(
     })))
 }
 
+/// 统一模型名（别名）：在成员里轮流选一个分流。失效的成员（供应商删了、已移出名单）跳过；
+/// 全部失效时按「已移除」报错，不回落到默认路由。
+///
+/// 来源也可以是 Codex 官方账号（默认路由那张，或绑定了托管账号的官方卡）：官方账号不能
+/// 加入聚合名单（只能做路由），但它们的原生模型可以作为统一模型的来源。
+fn resolve_alias(
+    db: &Database,
+    app: &AppType,
+    stack: &StackState,
+    alias_name: &str,
+    original_model: &str,
+) -> Result<Resolved, AppError> {
+    if matches!(app, AppType::Agy | AppType::ClaudeDesktop) {
+        return Ok(Resolved::Miss(StackMiss::Unknown));
+    }
+    let Some(alias) = stack
+        .model_aliases
+        .iter()
+        .find(|alias| alias.name.trim() == alias_name)
+    else {
+        return Ok(Resolved::Miss(StackMiss::Unknown));
+    };
+    let mut candidates: Vec<StackTarget> = Vec::new();
+    let mut skipped_disabled = false;
+    for member in &alias.members {
+        let Some(provider) = db.get_provider_by_id(&member.provider_id, app)? else {
+            continue;
+        };
+        let official_source = *app == AppType::Codex
+            && crate::services::provider::codex_direct::is_official(&provider)
+            && crate::proxy::providers::is_codex_official_provider(&provider);
+        if !official_source && !stack.is_member(&member.provider_id) {
+            continue;
+        }
+        if stack.is_disabled(&member.provider_id) {
+            skipped_disabled = true;
+            continue;
+        }
+        let key = match stack.key_of(&member.provider_id) {
+            Some(key) => key.to_string(),
+            // 官方账号只做路由、不在名单里，没有 key；它的模型不发 `ccs-` 前缀。
+            None if official_source => String::new(),
+            None => continue,
+        };
+        let model = strip_one_m_suffix_for_upstream(member.model.trim())
+            .trim()
+            .to_string();
+        if model.is_empty() {
+            continue;
+        }
+        let upstream_model = match app {
+            AppType::Claude => claude_models(&key, &provider)
+                .into_iter()
+                .find(|published| {
+                    strip_one_m_suffix_for_upstream(&published.upstream).trim() == model
+                })
+                .map(|published| published.upstream)
+                .unwrap_or_else(|| model.clone()),
+            _ => model.clone(),
+        };
+        candidates.push(StackTarget {
+            provider,
+            upstream_model,
+            original_model: original_model.to_string(),
+        });
+    }
+    if candidates.is_empty() {
+        return Ok(Resolved::Miss(if skipped_disabled {
+            StackMiss::Disabled
+        } else {
+            StackMiss::Removed
+        }));
+    }
+    let index = next_alias_cursor(app, alias_name, candidates.len());
+    Ok(Resolved::Hit(Box::new(candidates.swap_remove(index))))
+}
+
 /// Claude Desktop 的数字 id：先按名单顺序在发布出去的成员（路由那家以外）里找，和
 /// [`desktop_published`] 的去重同一个顺序，撞号时命中的就是选择器里显示的那个；再找路由那家
 /// （它变成默认后不再发布，但客户端可能还带着旧 id）。找不到再看登记簿里已移除的那些，区分
@@ -1048,8 +1225,12 @@ fn resolve_desktop(
     let route = state::mode_state(store, app.as_str())?.proxy_route;
     let id = format!("{DESKTOP_PREFIX}{code}");
     let members = members(db, app, &stack, route.as_deref())?;
-    let published = members.iter().filter(|member| !member.route);
-    let route = members.iter().filter(|member| member.route);
+    let published = members
+        .iter()
+        .filter(|member| !member.route && !member.disabled);
+    let route = members
+        .iter()
+        .filter(|member| member.route && !member.disabled);
     for member in published.chain(route) {
         if let Some(found) = desktop_models(&member.key, &member.provider)
             .into_iter()
@@ -1071,6 +1252,13 @@ fn resolve_desktop(
             .iter()
             .any(|published| published.id == id))
     };
+    for provider_id in &stack.disabled {
+        if let Some(key) = stack.key_of(provider_id) {
+            if find(key, provider_id)? {
+                return Ok(Resolved::Miss(StackMiss::Disabled));
+            }
+        }
+    }
     for (key, provider_id) in &stack.keys {
         if !stack.is_member(provider_id) && find(key, provider_id)? {
             return Ok(Resolved::Miss(StackMiss::Removed));
@@ -1084,6 +1272,8 @@ fn resolve_desktop(
 #[serde(rename_all = "camelCase")]
 pub struct StackMemberView {
     pub provider_id: String,
+    /// 已停用：仍在名单里，但不发布模型、不参与请求分流。
+    pub disabled: bool,
     /// 发布给客户端的模型 id。
     pub model_ids: Vec<String>,
     /// 这家是默认那家（代理路由）。Claude 的照常发布，未绑定的档位用它的模型；Codex 的
@@ -1124,6 +1314,39 @@ pub struct StackRoleCandidate {
     pub display_name: String,
 }
 
+/// 给前端：统一模型名的一个候选来源模型（某个聚合成员的某个上游模型）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StackAliasCandidate {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub provider_key: String,
+    /// 发往该供应商的上游模型名（不带 `ccs-` 前缀和 1M 标记）。
+    pub model: String,
+    /// 模型自己的显示名（没有单独配置时等于模型名）。
+    pub display_name: String,
+}
+
+/// 给前端：统一模型名配置 + 当前聚合名单里所有可选的来源模型。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StackAliasesView {
+    pub aliases: Vec<ModelAlias>,
+    pub candidates: Vec<StackAliasCandidate>,
+}
+
+/// 聚合生效时客户端实际接入的地址和密钥（聚合页展示用）。
+///
+/// 地址按应用带各自的前缀（Codex 的 `/v1`、Antigravity 的 `/agy`、Claude Desktop 的
+/// `/claude-desktop`）；密钥是写进客户端配置的值：本地路由不校验时是占位符
+/// `PROXY_MANAGED`，Claude Desktop 是网关令牌。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StackEndpoint {
+    pub base_url: String,
+    pub api_key: String,
+}
+
 /// 给前端：Stack 模式的状态、名单和提示。
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1131,6 +1354,9 @@ pub struct StackView {
     /// 在 Stack 模式（代理模式且 Stack 模式开着）。
     pub active: bool,
     pub members: Vec<StackMemberView>,
+    /// 聚合生效时客户端接入的地址和密钥；未生效或读不到代理地址时不返回。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<StackEndpoint>,
     /// Claude 四档用户保存的选择；空档跟随当前默认供应商。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_bindings: Option<StackRoleBindings>,
@@ -1170,6 +1396,7 @@ pub fn member_views(app: &AppType, members: &[Member]) -> Vec<StackMemberView> {
         .iter()
         .map(|member| StackMemberView {
             provider_id: member.provider.id.clone(),
+            disabled: member.disabled,
             model_ids: member.model_ids.clone(),
             route: member.route,
             member_models: if member.route {
@@ -1538,6 +1765,165 @@ mod tests {
         }
     }
 
+    fn set_fixture_alias(fx: &Fixture) {
+        state::update(&fx.store, |live| {
+            let stack = &mut live.apps.get_mut("claude").unwrap().stack;
+            stack.model_aliases = vec![ModelAlias {
+                name: "A".to_string(),
+                members: vec![
+                    crate::mode::state::ModelAliasMember {
+                        provider_id: "kimi".to_string(),
+                        model: "kimi-k3".to_string(),
+                    },
+                    crate::mode::state::ModelAliasMember {
+                        provider_id: "zhipu".to_string(),
+                        model: "glm-5.2".to_string(),
+                    },
+                ],
+            }];
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn claude_alias_hides_members_and_publishes_unified_name() {
+        let fx = fixture();
+        set_fixture_alias(&fx);
+        let stack = state::stack(&fx.store, "claude").unwrap();
+        let members = published_members(&fx.db, &AppType::Claude, &stack, None).unwrap();
+        let published = claude_published_with_aliases(&members, &stack.model_aliases);
+        let summary: Vec<(&str, &str, &str)> = published
+            .iter()
+            .map(|model| {
+                (
+                    model.id.as_str(),
+                    model.display_name.as_str(),
+                    model.description.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0].0, "ccs-claude-_alias--A");
+        assert_eq!(summary[0].1, "A");
+        assert!(summary[0].2.contains("2"));
+    }
+
+    #[test]
+    fn alias_request_round_robins_across_members() {
+        let fx = fixture();
+        set_fixture_alias(&fx);
+        let alias_id = encode(&AppType::Claude, ALIAS_KEY, "A", false);
+        let first = hit(resolve_in(&fx, AppType::Claude, &alias_id));
+        let second = hit(resolve_in(&fx, AppType::Claude, &alias_id));
+        let mut providers = vec![first.0.clone(), second.0.clone()];
+        providers.sort();
+        assert_eq!(providers, vec!["kimi".to_string(), "zhipu".to_string()]);
+        for (provider, upstream, original) in [first, second] {
+            assert_eq!(original, alias_id);
+            match provider.as_str() {
+                "kimi" => assert_eq!(upstream, "kimi-k3"),
+                "zhipu" => assert_eq!(upstream, "glm-5.2[1M]"),
+                other => panic!("unexpected provider {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_member_is_not_published_and_its_stacked_id_misses() {
+        let fx = fixture();
+        state::update(&fx.store, |live| {
+            live.apps
+                .get_mut("claude")
+                .unwrap()
+                .stack
+                .disabled
+                .push("kimi".to_string());
+        })
+        .unwrap();
+        let stack = state::stack(&fx.store, "claude").unwrap();
+        let members = published_members(&fx.db, &AppType::Claude, &stack, None).unwrap();
+        let published: Vec<&str> = members
+            .iter()
+            .map(|member| member.provider.id.as_str())
+            .collect();
+        assert_eq!(published, vec!["zhipu"]);
+        assert_eq!(
+            miss(resolve_in(&fx, AppType::Claude, "ccs-claude-kimi--kimi-k3")),
+            StackMiss::Disabled
+        );
+        assert!(StackMiss::Disabled
+            .message("ccs-claude-kimi--kimi-k3")
+            .contains("已停用"));
+        // 其他成员照常解析
+        assert_eq!(
+            hit(resolve_in(
+                &fx,
+                AppType::Claude,
+                "ccs-claude-zhipu--glm-5.2"
+            ))
+            .0,
+            "zhipu"
+        );
+    }
+
+    #[test]
+    fn alias_skips_disabled_members_and_drops_them_from_the_published_alias() {
+        let fx = fixture();
+        set_fixture_alias(&fx);
+        state::update(&fx.store, |live| {
+            live.apps
+                .get_mut("claude")
+                .unwrap()
+                .stack
+                .disabled
+                .push("kimi".to_string());
+        })
+        .unwrap();
+        let alias_id = encode(&AppType::Claude, ALIAS_KEY, "A", false);
+        for _ in 0..2 {
+            let (provider, upstream, _) = hit(resolve_in(&fx, AppType::Claude, &alias_id));
+            assert_eq!(provider, "zhipu");
+            assert_eq!(upstream, "glm-5.2[1M]");
+        }
+        let stack = state::stack(&fx.store, "claude").unwrap();
+        let enabled = stack.enabled_aliases();
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(enabled[0].members.len(), 1);
+        assert_eq!(enabled[0].members[0].provider_id, "zhipu");
+        let members = published_members(&fx.db, &AppType::Claude, &stack, None).unwrap();
+        let published = claude_published_with_aliases(&members, &enabled);
+        assert!(published
+            .iter()
+            .any(|model| model.description.contains("1 个来源")));
+
+        // 来源全停用：别名暂不发布，请求报已停用
+        state::update(&fx.store, |live| {
+            live.apps
+                .get_mut("claude")
+                .unwrap()
+                .stack
+                .disabled
+                .push("zhipu".to_string());
+        })
+        .unwrap();
+        assert_eq!(
+            miss(resolve_in(&fx, AppType::Claude, &alias_id)),
+            StackMiss::Disabled
+        );
+        let stack = state::stack(&fx.store, "claude").unwrap();
+        assert!(stack.enabled_aliases().is_empty());
+    }
+
+    #[test]
+    fn alias_name_validation_rejects_bad_names() {
+        assert!(validate_alias_name("A").is_ok());
+        assert!(validate_alias_name("gpt-5.4:x").is_ok());
+        assert!(validate_alias_name("").is_err());
+        assert!(validate_alias_name("a b").is_err());
+        assert!(validate_alias_name("a/b").is_err());
+        assert!(validate_alias_name("模型").is_err());
+    }
+
     #[test]
     fn a_claude_route_publishes_its_whole_list_and_leads_with_its_default() {
         let fx = fixture();
@@ -1648,6 +2034,7 @@ mod tests {
             key: "z".to_string(),
             provider: row,
             route: true,
+            disabled: false,
             model_ids: Vec::new(),
             unpublished: None,
         }]);

@@ -101,6 +101,8 @@ export function ProviderCardActions({
 }: ProviderCardActionsProps) {
   const { t } = useTranslation();
   const { status, buttons, move, menuItems = [] } = presentation;
+  // 临时账号候选还不是真实供应商：只给主操作（添加），没有编辑 / 终端 / 更多菜单
+  const ephemeral = Boolean(presentation.ephemeral);
 
   return (
     <div className="flex shrink-0 items-center gap-2">
@@ -156,7 +158,7 @@ export function ProviderCardActions({
         </div>
       )}
 
-      {onOpenTerminal && (
+      {!ephemeral && onOpenTerminal && (
         <IconAction
           tip={t(
             openTerminalIsolated
@@ -178,72 +180,76 @@ export function ProviderCardActions({
         </IconAction>
       )}
 
-      <IconAction
-        tip={t("common.edit")}
-        disabledReason={presentation.editDisabledReason}
-      >
-        <Button
-          variant="quiet"
-          size="icon-compact"
-          aria-label={t("providerCard.action.edit", { name: providerName })}
-          onClick={onEdit}
+      {!ephemeral && (
+        <IconAction
+          tip={t("common.edit")}
+          disabledReason={presentation.editDisabledReason}
         >
-          <Pencil className="h-4 w-4" strokeWidth={1.5} />
-        </Button>
-      </IconAction>
-
-      <DropdownMenu>
-        <HoverTip content={t("common.more")}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="quiet"
-              size="icon-compact"
-              aria-label={t("providerCard.action.more", {
-                name: providerName,
-              })}
-            >
-              <MoreHorizontal className="h-4 w-4" strokeWidth={1.5} />
-            </Button>
-          </DropdownMenuTrigger>
-        </HoverTip>
-        <DropdownMenuContent align="end" className="min-w-[180px]">
-          {menuItems.map((item) => (
-            <ModeMenuItem key={item.key} item={item} />
-          ))}
-          {menuItems.length > 0 && <DropdownMenuSeparator />}
-          {onDuplicate && (
-            <DropdownMenuItem onSelect={onDuplicate}>
-              {t("provider.duplicate")}
-            </DropdownMenuItem>
-          )}
-          {onTest && (
-            <DropdownMenuItem disabled={isTesting} onSelect={onTest}>
-              {isTesting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {t("provider.connectivityCheck")}
-            </DropdownMenuItem>
-          )}
-          {onConfigureUsage && (
-            <DropdownMenuItem onSelect={onConfigureUsage}>
-              {t("provider.configureUsage")}
-            </DropdownMenuItem>
-          )}
-          {(onDuplicate || onTest || onConfigureUsage) && (
-            <DropdownMenuSeparator />
-          )}
-          <DropdownMenuItem
-            disabled={Boolean(presentation.deleteDisabledReason)}
-            onSelect={onDelete}
-            className="flex-col items-start gap-0.5 text-danger-text focus:text-danger-text"
+          <Button
+            variant="quiet"
+            size="icon-compact"
+            aria-label={t("providerCard.action.edit", { name: providerName })}
+            onClick={onEdit}
           >
-            {t("common.delete")}
-            {presentation.deleteDisabledReason && (
-              <span className="text-caption text-fg-3">
-                {presentation.deleteDisabledReason}
-              </span>
+            <Pencil className="h-4 w-4" strokeWidth={1.5} />
+          </Button>
+        </IconAction>
+      )}
+
+      {!ephemeral && (
+        <DropdownMenu>
+          <HoverTip content={t("common.more")}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="quiet"
+                size="icon-compact"
+                aria-label={t("providerCard.action.more", {
+                  name: providerName,
+                })}
+              >
+                <MoreHorizontal className="h-4 w-4" strokeWidth={1.5} />
+              </Button>
+            </DropdownMenuTrigger>
+          </HoverTip>
+          <DropdownMenuContent align="end" className="min-w-[180px]">
+            {menuItems.map((item) => (
+              <ModeMenuItem key={item.key} item={item} />
+            ))}
+            {menuItems.length > 0 && <DropdownMenuSeparator />}
+            {onDuplicate && (
+              <DropdownMenuItem onSelect={onDuplicate}>
+                {t("provider.duplicate")}
+              </DropdownMenuItem>
             )}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+            {onTest && (
+              <DropdownMenuItem disabled={isTesting} onSelect={onTest}>
+                {isTesting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {t("provider.connectivityCheck")}
+              </DropdownMenuItem>
+            )}
+            {onConfigureUsage && (
+              <DropdownMenuItem onSelect={onConfigureUsage}>
+                {t("provider.configureUsage")}
+              </DropdownMenuItem>
+            )}
+            {(onDuplicate || onTest || onConfigureUsage) && (
+              <DropdownMenuSeparator />
+            )}
+            <DropdownMenuItem
+              disabled={Boolean(presentation.deleteDisabledReason)}
+              onSelect={onDelete}
+              className="flex-col items-start gap-0.5 text-danger-text focus:text-danger-text"
+            >
+              {t("common.delete")}
+              {presentation.deleteDisabledReason && (
+                <span className="text-caption text-fg-3">
+                  {presentation.deleteDisabledReason}
+                </span>
+              )}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   );
 }
@@ -320,6 +326,28 @@ function ModeMenuItem({ item }: { item: CardMenuItem }) {
 
 function PrimaryButton({ button }: { button: CardButton }) {
   const Icon = BUTTON_ICON[button.key] ?? CircleDot;
+  if (button.showLabel) {
+    // 启用 / 停用这类操作要一眼看懂：按钮上直接写中文，不只靠图标和悬停提示
+    const control = (
+      <Button
+        variant="neutral"
+        size="compact"
+        className="shrink-0 gap-1.5 px-2.5"
+        aria-label={button.label}
+        onClick={button.onClick}
+      >
+        <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
+        {button.label}
+      </Button>
+    );
+    return button.disabledReason ? (
+      <DisabledReason reason={button.disabledReason} align="end">
+        {control}
+      </DisabledReason>
+    ) : (
+      control
+    );
+  }
   const icon = <Icon className="h-4 w-4" strokeWidth={1.5} />;
   return (
     <IconAction tip={button.label} disabledReason={button.disabledReason}>

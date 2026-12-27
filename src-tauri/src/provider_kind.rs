@@ -9,12 +9,18 @@
 use crate::provider::Provider;
 
 const COPILOT_URL_MARKER: &str = "githubcopilot.com";
+pub const RACCOON_OAUTH_PROVIDER: &str = "raccoon_oauth";
+pub const WORKBUDDY_CN_OAUTH_PROVIDER: &str = "workbuddy_cn_oauth";
+pub const WORKBUDDY_GLOBAL_OAUTH_PROVIDER: &str = "workbuddy_global_oauth";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
     GitHubCopilot,
     CodexOAuth,
     XaiOAuth,
+    RaccoonOAuth,
+    WorkbuddyCnOAuth,
+    WorkbuddyGlobalOAuth,
 }
 
 impl ProviderKind {
@@ -24,6 +30,9 @@ impl ProviderKind {
             "github_copilot" => Some(Self::GitHubCopilot),
             "codex_oauth" => Some(Self::CodexOAuth),
             "xai_oauth" => Some(Self::XaiOAuth),
+            RACCOON_OAUTH_PROVIDER => Some(Self::RaccoonOAuth),
+            WORKBUDDY_CN_OAUTH_PROVIDER => Some(Self::WorkbuddyCnOAuth),
+            WORKBUDDY_GLOBAL_OAUTH_PROVIDER => Some(Self::WorkbuddyGlobalOAuth),
             _ => None,
         }
     }
@@ -31,10 +40,20 @@ impl ProviderKind {
     /// The provider's kind, counting old Copilot data that has no
     /// `providerType` but whose `env.ANTHROPIC_BASE_URL` points at Copilot.
     ///
-    /// The URL wins over any declared kind, matching what
-    /// `Provider::is_github_copilot` has always returned.
+    /// Declared Raccoon providers win over that legacy URL fallback: their
+    /// upstream is pinned to Raccoon while Copilot auth resolves via `of`, so
+    /// letting the URL win here would send a managed Copilot token to Raccoon.
+    /// Other declared kinds keep the historical Copilot URL precedence.
     pub fn of(provider: &Provider) -> Option<Self> {
         let declared = Self::declared(provider);
+        if matches!(
+            declared,
+            Some(
+                Self::RaccoonOAuth | Self::WorkbuddyCnOAuth | Self::WorkbuddyGlobalOAuth
+            )
+        ) {
+            return declared;
+        }
         let legacy_copilot_url = provider
             .settings_config
             .pointer("/env/ANTHROPIC_BASE_URL")
@@ -79,6 +98,15 @@ mod tests {
             (Some("github_copilot"), Some(ProviderKind::GitHubCopilot)),
             (Some("codex_oauth"), Some(ProviderKind::CodexOAuth)),
             (Some("xai_oauth"), Some(ProviderKind::XaiOAuth)),
+            (Some("raccoon_oauth"), Some(ProviderKind::RaccoonOAuth)),
+            (
+                Some("workbuddy_cn_oauth"),
+                Some(ProviderKind::WorkbuddyCnOAuth),
+            ),
+            (
+                Some("workbuddy_global_oauth"),
+                Some(ProviderKind::WorkbuddyGlobalOAuth),
+            ),
             (Some("newapi"), None),
             (None, None),
         ];
@@ -101,6 +129,21 @@ mod tests {
 
         let plain = provider(None, env_url("https://api.anthropic.com"));
         assert_eq!(ProviderKind::of(&plain), None);
+    }
+
+    #[test]
+    fn of_lets_declared_raccoon_win_over_legacy_copilot_url() {
+        let raccoon = provider(
+            Some("raccoon_oauth"),
+            env_url("https://api.githubcopilot.com"),
+        );
+        assert_eq!(ProviderKind::of(&raccoon), Some(ProviderKind::RaccoonOAuth));
+        assert!(!raccoon.is_github_copilot());
+        assert!(raccoon.is_raccoon_oauth());
+        assert_eq!(
+            ProviderKind::declared(&raccoon),
+            Some(ProviderKind::RaccoonOAuth)
+        );
     }
 
     #[test]
@@ -140,6 +183,11 @@ mod tests {
         "Some(\"github_copilot\")",
         "Some(\"codex_oauth\")",
         "Some(\"xai_oauth\")",
+        "Some(\"raccoon_oauth\")",
+        "workbuddy_cn_oauth",
+        "workbuddy_global_oauth",
+        "Some(\"workbuddy_cn_oauth\")",
+        "Some(\"workbuddy_global_oauth\")",
         "\"github_copilot\" | ",
     ];
 

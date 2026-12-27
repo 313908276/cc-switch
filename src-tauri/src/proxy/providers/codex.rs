@@ -21,6 +21,12 @@ pub struct CodexAdapter;
 /// OpenAI Chat Completions, even if the local Codex client is talking to CC
 /// Switch through the Responses API.
 pub fn codex_provider_uses_chat_completions(provider: &Provider) -> bool {
+    if provider.is_workbuddy_oauth() {
+        return true;
+    }
+    if provider.is_raccoon_oauth() {
+        return true;
+    }
     if let Some(api_format) = provider
         .meta
         .as_ref()
@@ -165,6 +171,12 @@ pub fn inject_codex_chat_prompt_cache_key(
 /// Determined solely from explicit config (apiFormat / wire_api); no base_url
 /// guessing — Anthropic gateway addresses vary widely and guessing easily misfires.
 pub fn codex_provider_uses_anthropic(provider: &Provider) -> bool {
+    if provider.is_workbuddy_oauth() {
+        return false;
+    }
+    if provider.is_raccoon_oauth() {
+        return false;
+    }
     if let Some(api_format) = provider
         .meta
         .as_ref()
@@ -202,6 +214,12 @@ pub fn should_convert_codex_responses_to_anthropic(provider: &Provider, endpoint
 /// `generateContent` protocol. Determined solely from explicit config
 /// (`apiFormat` / `wire_api`); no base_url guessing.
 pub fn codex_provider_uses_gemini_native(provider: &Provider) -> bool {
+    if provider.is_workbuddy_oauth() {
+        return false;
+    }
+    if provider.is_raccoon_oauth() {
+        return false;
+    }
     if let Some(api_format) = provider
         .meta
         .as_ref()
@@ -1250,6 +1268,22 @@ impl ProviderAdapter for CodexAdapter {
             return Ok(super::CHATGPT_CODEX_BASE_URL.to_string());
         }
 
+        if provider.is_workbuddy_cn_oauth() {
+            return Ok(super::workbuddy_oauth_auth::WorkbuddyEndpoints::for_region(
+                super::workbuddy_oauth_auth::WorkbuddyRegion::Cn,
+            ).chat_base);
+        }
+
+        if provider.is_workbuddy_global_oauth() {
+            return Ok(super::workbuddy_oauth_auth::WorkbuddyEndpoints::for_region(
+                super::workbuddy_oauth_auth::WorkbuddyRegion::Global,
+            ).chat_base);
+        }
+
+        if provider.is_raccoon_oauth() {
+            return Ok(super::raccoon_oauth_auth::RACCOON_LLM_BASE.to_string());
+        }
+
         if provider.is_github_copilot() {
             return Ok("https://api.githubcopilot.com".to_string());
         }
@@ -1316,6 +1350,27 @@ impl ProviderAdapter for CodexAdapter {
     }
 
     fn extract_auth(&self, provider: &Provider) -> Option<AuthInfo> {
+        if provider.is_workbuddy_cn_oauth() {
+            return Some(AuthInfo::new(
+                "workbuddy_placeholder".to_string(),
+                AuthStrategy::WorkbuddyCnOAuth,
+            ));
+        }
+
+        if provider.is_workbuddy_global_oauth() {
+            return Some(AuthInfo::new(
+                "workbuddy_placeholder".to_string(),
+                AuthStrategy::WorkbuddyGlobalOAuth,
+            ));
+        }
+
+        if provider.is_raccoon_oauth() {
+            return Some(AuthInfo::new(
+                "raccoon_oauth_placeholder".to_string(),
+                AuthStrategy::RaccoonOAuth,
+            ));
+        }
+
         if provider.is_github_copilot() {
             return Some(AuthInfo::new(
                 "copilot_placeholder".to_string(),
@@ -1370,6 +1425,24 @@ impl ProviderAdapter for CodexAdapter {
     }
 
     fn build_url(&self, base_url: &str, endpoint: &str) -> String {
+        // WorkBuddy is a fixed managed endpoint in both regions.
+        if base_url == super::workbuddy_oauth_auth::WorkbuddyEndpoints::for_region(
+            super::workbuddy_oauth_auth::WorkbuddyRegion::Cn,
+        ).chat_base
+            || base_url == super::workbuddy_oauth_auth::WorkbuddyEndpoints::for_region(
+                super::workbuddy_oauth_auth::WorkbuddyRegion::Global,
+            ).chat_base
+        {
+            let _ = endpoint;
+            return super::workbuddy_protocol::chat_completions_url(
+                if base_url.contains("workbuddy.cn") {
+                    super::workbuddy_oauth_auth::WorkbuddyRegion::Cn
+                } else {
+                    super::workbuddy_oauth_auth::WorkbuddyRegion::Global
+                },
+            );
+        }
+
         let base_trimmed = base_url.trim_end_matches('/');
         let endpoint_trimmed = endpoint.trim_start_matches('/');
 
@@ -1408,6 +1481,15 @@ impl ProviderAdapter for CodexAdapter {
         use super::adapter::auth_header_value;
         if auth.strategy == AuthStrategy::GitHubCopilot {
             return super::copilot_auth::build_copilot_request_headers(&auth.api_key);
+        }
+        if auth.strategy == AuthStrategy::RaccoonOAuth {
+            return super::raccoon_oauth_auth::raccoon_chat_headers(&auth.api_key);
+        }
+        if matches!(
+            auth.strategy,
+            AuthStrategy::WorkbuddyCnOAuth | AuthStrategy::WorkbuddyGlobalOAuth
+        ) {
+            return Ok(Vec::new());
         }
         let bearer = format!("Bearer {}", auth.api_key);
         // Anthropic gateway: send only x-api-key (anthropic-version is filled in by

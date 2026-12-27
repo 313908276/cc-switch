@@ -33,6 +33,7 @@ mod gemini;
 pub(crate) mod gemini_schema;
 pub mod gemini_shadow;
 pub(crate) mod inline_think;
+pub mod raccoon_oauth_auth;
 pub(crate) mod reasoning_bridge;
 pub(crate) mod responses_late_arguments;
 pub mod streaming;
@@ -55,6 +56,8 @@ pub mod transform_gemini;
 pub mod transform_native_responses;
 pub mod transform_responses;
 pub mod xai_oauth_auth;
+pub mod workbuddy_oauth_auth;
+pub mod workbuddy_protocol;
 
 use crate::app_config::AppType;
 

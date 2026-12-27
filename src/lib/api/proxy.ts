@@ -12,6 +12,8 @@ import type {
   AppModeView,
   StartupAttachFailure,
   StackRoleBindings,
+  StackAliasesView,
+  StackModelAlias,
 } from "@/types/proxy";
 
 export const proxyApi = {
@@ -102,6 +104,19 @@ export const proxyApi = {
     return invoke("set_proxy_stack_member", { appType, providerId, enabled });
   },
 
+  // 启用 / 停用一家 Stack 成员（仍在名单里）。停用后不发布模型、不参与请求分流；默认那家不能停用
+  async setProxyStackMemberDisabled(
+    appType: string,
+    providerId: string,
+    disabled: boolean,
+  ): Promise<ProxyStackNotice | null> {
+    return invoke("set_proxy_stack_member_disabled", {
+      appType,
+      providerId,
+      disabled,
+    });
+  },
+
   // Claude Code 聚合的四档模型绑定，四档一次提交；缺（undefined）的档跟随当前默认供应商。
   // 失败时抛出 ProxyStackWriteError
   async setProxyStackRoleBindings(
@@ -109,6 +124,19 @@ export const proxyApi = {
     bindings: StackRoleBindings,
   ): Promise<void> {
     return invoke("set_proxy_stack_role_bindings", { appType, bindings });
+  },
+
+  // 聚合模式的统一模型名（别名）：当前配置 + 聚合名单里所有供应商的可选来源模型
+  async getStackModelAliases(appType: string): Promise<StackAliasesView> {
+    return invoke("get_stack_model_aliases", { appType });
+  },
+
+  // 保存统一模型名（别名）：对外只发布统一名，请求按成员轮流分流。失败时抛出 ProxyStackWriteError
+  async setStackModelAliases(
+    appType: string,
+    aliases: StackModelAlias[],
+  ): Promise<void> {
+    return invoke("set_stack_model_aliases", { appType, aliases });
   },
 
   // Codex 聚合的模型被别的模型目录挡住时，改用 CC Switch 生成的目录（去掉指向别的文件的

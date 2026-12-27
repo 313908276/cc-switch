@@ -61,7 +61,13 @@ export interface ProviderPreset extends PresetFamilyFields {
   // 供应商类型标识（用于特殊供应商检测）
   // - "github_copilot": GitHub Copilot 供应商（需要 OAuth 认证）
   // - "codex_oauth": OpenAI Codex via ChatGPT Plus/Pro 反代（需要 OAuth 认证）
-  providerType?: "github_copilot" | "codex_oauth" | "xai_oauth";
+  providerType?:
+    | "github_copilot"
+    | "codex_oauth"
+    | "xai_oauth"
+    | "raccoon_oauth"
+    | "workbuddy_cn_oauth"
+    | "workbuddy_global_oauth";
 
   // 是否需要 OAuth 认证（而非 API Key）
   requiresOAuth?: boolean;
@@ -2998,6 +3004,72 @@ export const providerPresets: ProviderPreset[] = [
     requiresOAuth: true,
     icon: "xai",
     iconColor: "#000000",
+  },
+  {
+    // 小浣熊（商汤办公小浣熊）官方账号额度：网页 OAuth 登录，Token 由本地路由按请求注入；
+    // 上游固定 OpenAI Chat Completions。默认模型取自实时 model_catalog（可在表单里拉取最新目录调整）。
+    name: "小浣熊 (Raccoon)",
+    websiteUrl: "https://xiaohuanxiong.com",
+    settingsConfig: {
+      env: {
+        ANTHROPIC_BASE_URL: "https://xiaohuanxiong.com/api/web/llm/v2",
+        ANTHROPIC_MODEL: "sn-sensenova-6-9-flash",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: "sn-sensenova-6-9-flash",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "sn-sensenova-6-9-flash",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "sn-sensenova-6-9-flash",
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: "512000",
+      },
+    },
+    category: "third_party",
+    apiFormat: "openai_chat",
+    providerType: "raccoon_oauth",
+    requiresOAuth: true,
+    icon: "raccoon",
+    iconColor: "#0EA5E9",
+  },
+  {
+    // WorkBuddy 国内版官方账号：OAuth 登录，Token 由本地路由按请求注入；
+    // 上游固定 OpenAI Chat Completions。
+    name: "WorkBuddy 国内版",
+    websiteUrl: "https://www.workbuddy.cn",
+    settingsConfig: {
+      env: {
+        ANTHROPIC_BASE_URL: "https://www.workbuddy.cn",
+        ANTHROPIC_MODEL: "glm-5.3",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: "glm-5.3",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "glm-5.3",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "glm-5.3",
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: "1000000",
+      },
+    },
+    category: "third_party",
+    apiFormat: "openai_chat",
+    providerType: "workbuddy_cn_oauth",
+    requiresOAuth: true,
+    icon: "workbuddy",
+    iconColor: "#2563EB",
+  },
+  {
+    // WorkBuddy AI（国际版）官方账号：OAuth 登录，Token 由本地路由按请求注入；
+    // 上游固定 OpenAI Chat Completions。
+    name: "WorkBuddy AI",
+    websiteUrl: "https://www.workbuddy.ai",
+    settingsConfig: {
+      env: {
+        ANTHROPIC_BASE_URL: "https://www.workbuddy.ai",
+        ANTHROPIC_MODEL: "gpt-5.4",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: "gpt-5.4",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "gpt-5.4",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "gpt-5.4",
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: "1050000",
+      },
+    },
+    category: "third_party",
+    apiFormat: "openai_chat",
+    providerType: "workbuddy_global_oauth",
+    requiresOAuth: true,
+    icon: "workbuddy",
+    iconColor: "#1D4ED8",
   },
   {
     // OpenAI 平台 API Key（按量计费，和上面 ChatGPT 登录的「Codex」卡是两套额度），

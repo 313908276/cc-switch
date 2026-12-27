@@ -66,7 +66,8 @@ pub(crate) fn is_official(provider: &Provider) -> bool {
         || crate::proxy::providers::is_codex_official_provider(provider)
 }
 
-fn managed_account(provider: &Provider) -> Option<String> {
+/// 官方卡绑定的 Codex 托管账号（Auth Center 里的 `codex_oauth` 账号）。
+pub(crate) fn managed_account(provider: &Provider) -> Option<String> {
     ProviderService::managed_codex_oauth_account_id(provider)
 }
 
@@ -117,6 +118,8 @@ pub(crate) enum Target<'a> {
         route: &'a Provider,
         base_url: &'a str,
         stack: &'a [Member],
+        /// 统一模型名（聚合别名）：被收录的成员模型从目录里隐藏，改用统一名发布。
+        aliases: &'a [crate::mode::state::ModelAlias],
     },
 }
 
@@ -218,10 +221,16 @@ pub(crate) async fn prepare_official_rows(
     target: &Target<'_>,
     prepared: &mut Prepared,
 ) -> Result<(), AppError> {
-    let Target::Proxy { route, stack, .. } = target else {
+    let Target::Proxy {
+        route,
+        stack,
+        aliases,
+        ..
+    } = target
+    else {
         return Ok(());
     };
-    if !needs_official_rows(route, stack) {
+    if !needs_official_rows(route, stack, aliases) {
         return Ok(());
     }
     if matches!(
@@ -250,9 +259,13 @@ pub(crate) async fn off_runtime<T: Send + 'static>(
         .map_err(|error| AppError::Message(format!("后台线程异常退出: {error}")))
 }
 
-/// 官方做路由、发布了 Stack 模型：目录里要写全官方模型。
-pub(crate) fn needs_official_rows(route: &Provider, stack: &[Member]) -> bool {
-    !stack.is_empty() && is_official(route)
+/// 官方做路由、发布了 Stack 模型或统一模型名（含官方来源）：目录里要写全官方模型。
+pub(crate) fn needs_official_rows(
+    route: &Provider,
+    stack: &[Member],
+    aliases: &[crate::mode::state::ModelAlias],
+) -> bool {
+    is_official(route) && (!stack.is_empty() || !aliases.is_empty())
 }
 
 /// 按未加锁读到的内容预测这次操作之后 Codex 会用的登录（能取官方列表的才是 `Ok`，否则带
@@ -759,9 +772,9 @@ pub(crate) fn plan(
         }
     };
 
-    let stack = match target {
-        Target::Proxy { stack, .. } => *stack,
-        Target::Direct(_) => &[],
+    let (stack, aliases) = match target {
+        Target::Proxy { stack, aliases, .. } => (*stack, *aliases),
+        Target::Direct(_) => (&[][..], &[][..]),
     };
     // 聚合模式下不写行里的子代理设置：行里是路由那家的模型名，主模型换成别家的 Stack 模型
     // 后，子代理会被悄悄发回路由那家。改用聚合面板的设备级设置（见 [`stack_subagent_nested`]）。
@@ -769,7 +782,9 @@ pub(crate) fn plan(
         nested.retain(|(path, _)| !is_subagent_key(path));
     }
     let mut stack_catalog = match (provider, &projection) {
-        (Some(provider), Some(projection)) => stack_catalog(provider, projection, stack, prepared)?,
+        (Some(provider), Some(projection)) => {
+            stack_catalog(provider, projection, stack, aliases, prepared)?
+        }
         _ => None,
     };
     if let Some(catalog) = stack_catalog.as_mut() {
@@ -989,6 +1004,81 @@ pub(crate) fn published_official_subagent_choices(
         .unwrap_or_default()
 }
 
+/// 官方做路由时聚合目录里的官方模型（slug、显示名）：统一模型名（别名）的候选来源用。
+/// 读的是 CC Switch 生成的目录，和 Codex 实际能选的官方模型一致；目录被路由那家自己的目录
+/// 挡住时没有可用的官方行，返回空。
+pub(crate) fn published_official_alias_models(provider: &Provider) -> Vec<(String, String)> {
+    if !is_official(provider) || route_owns_catalog(provider) {
+        return Vec::new();
+    }
+    let Ok(catalog) = crate::config::read_json_file::<Value>(&get_codex_model_catalog_path())
+    else {
+        return Vec::new();
+    };
+    catalog
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.get("visibility").and_then(Value::as_str) == Some("list"))
+        .filter_map(|entry| {
+            let model = entry.get("slug")?.as_str()?;
+            if model.starts_with("ccs-") {
+                return None;
+            }
+            let display = entry
+                .get("display_name")
+                .and_then(Value::as_str)
+                .unwrap_or(model);
+            Some((model.to_string(), display.to_string()))
+        })
+        .collect()
+}
+
+/// 非默认路由的官方卡可选的官方模型（slug、显示名）：统一模型名（别名）的候选来源用。
+/// 默认路由的官方卡读目录（[`published_official_alias_models`]），其余官方卡按官方模型
+/// 列表（缓存 / Codex 自带）。目录里没有它的行，只能用官方列表。
+pub(crate) fn official_alias_models(provider: &Provider) -> Vec<(String, String)> {
+    if !is_official(provider) {
+        return Vec::new();
+    }
+    codex_official_models::alias_candidate_rows()
+        .iter()
+        .filter(|entry| entry.get("visibility").and_then(Value::as_str) == Some("list"))
+        .filter_map(|entry| {
+            let model = entry.get("slug")?.as_str()?;
+            if model.starts_with("ccs-") {
+                return None;
+            }
+            let display = entry
+                .get("display_name")
+                .and_then(Value::as_str)
+                .unwrap_or(model);
+            Some((model.to_string(), display.to_string()))
+        })
+        .collect()
+}
+
+/// 本机 Codex 的 `auth.json` 里有没有 ChatGPT 登录（没有绑托管账号的官方卡靠客户端透传它）。
+pub(crate) fn live_chatgpt_login_present() -> bool {
+    crate::config::read_json_file::<Value>(&get_codex_auth_path())
+        .ok()
+        .is_some_and(|auth| {
+            auth.get("tokens")
+                .and_then(Value::as_object)
+                .is_some_and(|tokens| {
+                    ["access_token", "refresh_token", "id_token"]
+                        .iter()
+                        .any(|key| {
+                            tokens
+                                .get(*key)
+                                .and_then(Value::as_str)
+                                .is_some_and(|value| !value.trim().is_empty())
+                        })
+                })
+        })
+}
+
 fn official_subagent_choices(
     catalog: &Value,
     provider: &Provider,
@@ -1043,9 +1133,10 @@ fn stack_catalog(
     route: &Provider,
     projection: &CodexProjection,
     stack: &[Member],
+    aliases: &[crate::mode::state::ModelAlias],
     prepared: &Prepared,
 ) -> Result<Option<serde_json::Value>, AppError> {
-    if stack.is_empty() {
+    if stack.is_empty() && aliases.is_empty() {
         return Ok(None);
     }
     // 路由那家的行指定了自己管理的目录文件：Codex 只读那个文件，合并不进去（界面上
@@ -1111,12 +1202,150 @@ fn stack_catalog(
             },
         })
         .collect();
-    plan_codex_stack_catalog(
+    let mut catalog = plan_codex_stack_catalog(
         route_row,
         &members,
         crate::settings::codex_stack_classic_tools(),
-    )
-    .map(Some)
+    )?;
+    apply_codex_stack_aliases(&mut catalog, route, stack, aliases);
+    Ok(Some(catalog))
+}
+
+/// 统一模型名（别名）的 Codex 目录改写：被别名收录的成员模型（含默认路由那家的模型）从
+/// 目录里隐藏，别名本身作为一个模型追加在最后（slug 用保留的 `_alias` key，请求按成员轮流分流）。
+fn apply_codex_stack_aliases(
+    catalog: &mut serde_json::Value,
+    route: &Provider,
+    stack: &[Member],
+    aliases: &[crate::mode::state::ModelAlias],
+) {
+    if aliases.is_empty() {
+        return;
+    }
+    let Some(entries) = catalog
+        .get_mut("models")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    let member_by_key: std::collections::HashMap<&str, &str> = stack
+        .iter()
+        .map(|member| (member.key.as_str(), member.provider.id.as_str()))
+        .collect();
+    let claimed: std::collections::HashSet<(String, String)> = aliases
+        .iter()
+        .flat_map(|alias| alias.members.iter())
+        .map(|member| (member.provider_id.clone(), member.model.clone()))
+        .collect();
+    let mut templates: std::collections::HashMap<(String, String), serde_json::Value> =
+        std::collections::HashMap::new();
+    // 官方原生行（不带 ccs- 前缀）按 slug 另存一份：统一模型名的来源可以是另一张官方卡
+    // （账号卡与默认路由的 id 不同），按 id 查不到，按原生 slug 才对得上。
+    let mut native_templates: std::collections::HashMap<String, serde_json::Value> =
+        std::collections::HashMap::new();
+    let mut kept: Vec<serde_json::Value> = Vec::with_capacity(entries.len());
+    for entry in std::mem::take(entries) {
+        let slug = entry
+            .get("slug")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let stack_owner = slug.strip_prefix("ccs-").and_then(|rest| {
+            rest.split_once('/')
+                .map(|(key, model)| (key.to_string(), model.to_string()))
+        });
+        match stack_owner {
+            Some((key, model)) => {
+                if let Some(provider_id) = member_by_key.get(key.as_str()) {
+                    let provider_id = provider_id.to_string();
+                    if claimed.contains(&(provider_id.clone(), model.clone())) {
+                        templates
+                            .entry((provider_id, model))
+                            .or_insert_with(|| entry.clone());
+                        continue;
+                    }
+                }
+            }
+            None => {
+                native_templates
+                    .entry(slug.clone())
+                    .or_insert_with(|| entry.clone());
+                let route_model = (route.id.clone(), slug);
+                templates
+                    .entry(route_model.clone())
+                    .or_insert_with(|| entry.clone());
+                // 第三方做默认路由时，路由那家的模型也是不带 ccs- 前缀的原生行。被统一模型名
+                // 收录后要和成员模型一样隐藏，否则同一个模型会在选择器里出现两次（原模型 + 统一
+                // 名）。官方路由的原生行保留：Codex 的默认模型依赖它，且官方模型列表由账号决定。
+                if !is_official(route) && claimed.contains(&route_model) {
+                    continue;
+                }
+                kept.push(entry);
+                continue;
+            }
+        }
+        kept.push(entry);
+    }
+    // 官方来源但目录里没有它的行（默认路由不是官方）：按官方模型列表补模板，只在真用得上
+    // 时才读。
+    let mut official_templates: Option<std::collections::HashMap<String, serde_json::Value>> = None;
+    for alias in aliases {
+        let name = alias.name.trim();
+        if name.is_empty() || alias.members.is_empty() {
+            continue;
+        }
+        let template = alias
+            .members
+            .iter()
+            .find_map(|member| {
+                templates
+                    .get(&(member.provider_id.clone(), member.model.clone()))
+                    .or_else(|| native_templates.get(&member.model))
+                    .cloned()
+            })
+            .or_else(|| {
+                let official = official_templates.get_or_insert_with(|| {
+                    codex_official_models::alias_candidate_rows()
+                        .into_iter()
+                        .filter(|row| row.get("visibility").and_then(Value::as_str) == Some("list"))
+                        .filter_map(|row| {
+                            let slug = row.get("slug")?.as_str()?.to_string();
+                            Some((slug, row))
+                        })
+                        .collect()
+                });
+                alias
+                    .members
+                    .iter()
+                    .find_map(|member| official.get(&member.model).cloned())
+            });
+        let Some(mut entry) = template else {
+            continue;
+        };
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert(
+                "slug".to_string(),
+                serde_json::json!(crate::mode::stack::encode(
+                    &AppType::Codex,
+                    crate::mode::stack::ALIAS_KEY,
+                    name,
+                    false,
+                )),
+            );
+            obj.insert("display_name".to_string(), serde_json::json!(name));
+            obj.insert(
+                "description".to_string(),
+                serde_json::json!(format!("统一模型 · {} 个来源", alias.members.len())),
+            );
+        }
+        kept.push(entry);
+    }
+    for (index, entry) in kept.iter_mut().enumerate() {
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("priority".to_string(), serde_json::json!(index + 1));
+        }
+    }
+    *entries = kept;
 }
 
 fn table_text(table: &Table) -> String {
@@ -1574,6 +1803,68 @@ mod tests {
         assert!(written(Some("ccs-gone/v4"), Some("high")).is_empty());
         assert!(written(Some("ccs-ds/off"), None).is_empty());
         assert!(written(None, Some("high")).is_empty());
+    }
+
+    /// 统一模型名收录了默认路由（第三方）自己的模型时，那条不带 ccs- 前缀的原生行也要隐藏，
+    /// 否则选择器里同名的原模型和统一名会各出现一次；官方路由的原生行保留（默认模型依赖它）。
+    #[test]
+    fn aliases_hide_claimed_route_models_for_a_third_party_route_only() {
+        use super::apply_codex_stack_aliases;
+        use crate::mode::state::{ModelAlias, ModelAliasMember};
+
+        let model_alias = |provider_id: &str| ModelAlias {
+            name: "GPT-6.3-Astra".into(),
+            members: vec![
+                ModelAliasMember {
+                    provider_id: "codex-official".into(),
+                    model: "gpt-6.3-astra".into(),
+                },
+                ModelAliasMember {
+                    provider_id: provider_id.into(),
+                    model: "gpt-6.3-astra".into(),
+                },
+            ],
+        };
+        let alias_id = crate::mode::stack::encode(
+            &crate::app_config::AppType::Codex,
+            crate::mode::stack::ALIAS_KEY,
+            "GPT-6.3-Astra",
+            false,
+        );
+        let slugs = |catalog: &serde_json::Value| -> Vec<String> {
+            catalog["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["slug"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let mut catalog = json!({ "models": [
+            { "slug": "gpt-6.3-astra", "display_name": "gpt-6.3-astra", "visibility": "list" },
+            { "slug": "deepseek-v4.1-flash", "display_name": "deepseek-v4.1-flash", "visibility": "list" }
+        ]});
+        let third_party = Provider::with_id("newapi".into(), "newapi".into(), json!({}), None);
+        apply_codex_stack_aliases(&mut catalog, &third_party, &[], &[model_alias("newapi")]);
+        let listed = slugs(&catalog);
+        assert!(!listed.contains(&"gpt-6.3-astra".to_string()), "{listed:?}");
+        assert_eq!(
+            listed,
+            vec!["deepseek-v4.1-flash".to_string(), alias_id.clone()]
+        );
+
+        let mut catalog = json!({ "models": [
+            { "slug": "gpt-6.3-astra", "display_name": "gpt-6.3-astra", "visibility": "list" }
+        ]});
+        let mut official = Provider::with_id(
+            crate::database::CODEX_OFFICIAL_PROVIDER_ID.into(),
+            "OpenAI".into(),
+            json!({}),
+            None,
+        );
+        official.category = Some("official".into());
+        apply_codex_stack_aliases(&mut catalog, &official, &[], &[model_alias("newapi")]);
+        assert_eq!(slugs(&catalog), vec!["gpt-6.3-astra".to_string(), alias_id]);
     }
 
     #[test]

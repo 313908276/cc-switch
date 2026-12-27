@@ -10,6 +10,7 @@ import {
   type ProviderSection,
   type SwitchModeInput,
 } from "@/components/providers/presentation";
+import { workbuddyAccountCandidateId } from "@/components/providers/workbuddyAccountCandidates";
 
 const t = ((key: string, options?: Record<string, unknown>) =>
   options && "count" in options
@@ -41,6 +42,7 @@ function actions() {
     stackAdd: vi.fn(),
     stackRemove: vi.fn(),
     stackSetDefault: vi.fn(),
+    stackSetDisabled: vi.fn(),
   };
 }
 
@@ -56,6 +58,7 @@ function build(
     failoverOn: false,
     queue: [],
     stackMembers: new Map(),
+    stackDisabled: new Set(),
     routingReason: () => "reason",
     serviceRunning: true,
     actions: actions(),
@@ -378,8 +381,9 @@ describe("buildSwitchSections — stack", () => {
       key: "models",
       tone: "warning",
     });
-    // 行上只有名单的移除 / 添加；「设为默认」在「更多」菜单里
+    // 行上有停用 / 移除；「设为默认」在「更多」菜单里
     expect(item(sections, "backup").buttons.map((b) => b.key)).toEqual([
+      "disable",
       "remove",
     ]);
     button(sections, "backup", "remove").onClick();
@@ -405,6 +409,39 @@ describe("buildSwitchSections — stack", () => {
     expect(item(sections, "official").menuItems).toBeUndefined();
   });
 
+  it("offers enable / disable buttons for stack providers and marks disabled members", () => {
+    const { sections, input } = build({
+      active: "stack",
+      view: "stack",
+      routeId: "relay",
+      stackMembers: new Map([
+        ["relay", 2],
+        ["backup", 1],
+      ]),
+      stackDisabled: new Set(["backup"]),
+    });
+
+    const backupCard = item(sections, "backup");
+    expect(backupCard).toMatchObject({ dim: true });
+    expect(backupCard.chips.map((chip) => chip.key)).toContain("disabled");
+    expect(backupCard.buttons.map((b) => b.key)).toEqual(["enable", "remove"]);
+    expect(button(sections, "backup", "enable")).toMatchObject({
+      label: "providerCard.action.enable",
+      showLabel: true,
+    });
+    button(sections, "backup", "enable").onClick();
+    expect(input.actions.stackSetDisabled).toHaveBeenCalledWith(backup, false);
+    // 停用的成员不能设为默认（后端也会拒绝停用默认那家）
+    expect(setDefaultItem(sections, "backup").disabledReason).toBe(
+      "providerCard.reason.stackDisabledMember",
+    );
+
+    button(sections, "relay", "disable").onClick();
+    expect(button(sections, "relay", "disable").disabledReason).toBe(
+      "providerCard.reason.stackDefaultCannotDisable",
+    );
+  });
+
   it("previews the stack outside Stack mode: rows only edit the list", () => {
     const { sections, input } = build({
       active: "direct",
@@ -419,8 +456,9 @@ describe("buildSwitchSections — stack", () => {
       tone: undefined,
       status: { label: "providerCard.status.defaultAfterSwitch" },
     });
-    // 行上没有会切模式的按钮，只有名单的添加 / 移除
+    // 预览时也还是名单的停用 / 添加 / 移除，不会切模式
     expect(item(sections, "backup").buttons.map((b) => b.key)).toEqual([
+      "disable",
       "remove",
     ]);
     expect(item(sections, "converted").buttons.map((b) => b.key)).toEqual([
@@ -435,6 +473,46 @@ describe("buildSwitchSections — stack", () => {
     expect(setDefaultItem(sections, "backup").disabledReason).toBeUndefined();
     setDefaultItem(sections, "converted").onSelect();
     expect(input.actions.stackSetDefault).toHaveBeenCalledWith(converted);
+  });
+
+  it("shows WorkBuddy account candidates as add-only ephemeral rows", () => {
+    const candidate = provider(
+      workbuddyAccountCandidateId("workbuddy_cn_oauth", "acc-ff"),
+      {
+        name: "WorkBuddy 国内版 · ff",
+        category: "third_party",
+        meta: {
+          providerType: "workbuddy_cn_oauth",
+          apiFormat: "openai_chat",
+          authBinding: {
+            source: "managed_account",
+            authProvider: "workbuddy_cn_oauth",
+            accountId: "acc-ff",
+          },
+        },
+      },
+    );
+    const { sections, input } = build({
+      app: "codex",
+      active: "stack",
+      view: "stack",
+      providers: [candidate],
+      routeId: null,
+      stackMembers: new Map(),
+    });
+
+    expect(item(sections, candidate.id)).toMatchObject({
+      section: "available",
+      ephemeral: true,
+      chips: [{ key: "needsRoute", label: "providerCard.chip.needsRoute" }],
+    });
+    // 还没生成真实卡：不能设默认，只能点「添加」
+    expect(item(sections, candidate.id).menuItems).toBeUndefined();
+    expect(item(sections, candidate.id).buttons.map((b) => b.key)).toEqual([
+      "add",
+    ]);
+    button(sections, candidate.id, "add").onClick();
+    expect(input.actions.stackAdd).toHaveBeenCalledWith(candidate);
   });
 
   it("does not let the Stack default change from the preview while routing", () => {

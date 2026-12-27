@@ -18,6 +18,7 @@ import {
   supportsOfficialProxyTakeover,
 } from "@/utils/providerCapabilities";
 import { appHas } from "@/config/appSpecs";
+import { isWorkBuddyAccountCandidateId } from "@/components/providers/workbuddyAccountCandidates";
 
 /**
  * 供应商卡片怎么画（v7）：当前那张的模式色、状态文字或按钮、徽标。由列表按应用和正在查看的
@@ -65,6 +66,8 @@ export interface CardButton {
   onClick: () => void;
   /** 不能点的原因：按钮照常画出来，原因挂在按钮的说明卡上 */
   disabledReason?: string;
+  /** 按钮上同时显示中文文字（不只靠图标和悬停提示），用于启用 / 停用这类需要一眼看懂的操作 */
+  showLabel?: boolean;
 }
 
 export interface CardPresentation {
@@ -85,6 +88,8 @@ export interface CardPresentation {
   /** 编辑 / 删除不可用的原因（当前那家不能删、Hermes 托管只能在 Web UI 改…） */
   editDisabledReason?: string;
   deleteDisabledReason?: string;
+  /** 仅用于列表展示的临时行（如未绑定的 WorkBuddy 账号）：不提供编辑 / 删除 / 拖拽 */
+  ephemeral?: boolean;
 }
 
 export interface ProviderSection {
@@ -209,6 +214,10 @@ export interface SwitchModeInput {
   routeProvider?: Provider;
   /** 聚合名单（含默认那家）：id → 发布的模型数 */
   stackMembers: Map<string, number>;
+  /** 聚合名单里已停用的成员 id：仍在名单里，但不发布模型、不参与请求分流 */
+  stackDisabled: Set<string>;
+  /** 聚合页「可添加」里附加的 WorkBuddy 账号候选（只在 view === "stack" 时展示） */
+  workbuddyAccountCandidates?: Provider[];
   /** 需要路由的原因（悬停「需要路由」时的说明） */
   routingReason: (provider: Provider) => string;
   serviceRunning: boolean;
@@ -223,6 +232,7 @@ export interface SwitchModeInput {
     stackAdd: (provider: Provider) => void;
     stackRemove: (provider: Provider) => void;
     stackSetDefault: (provider: Provider) => void;
+    stackSetDisabled: (provider: Provider, disabled: boolean) => void;
   };
 }
 
@@ -272,6 +282,7 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
     queue,
     routeProvider,
     stackMembers,
+    stackDisabled,
     actions,
   } = input;
   // 早期绑定托管账号的 Codex 官方卡没有 category，按身份认
@@ -642,7 +653,17 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
               },
               ...officialOnly(defaultProvider),
             ],
-            buttons: [],
+            buttons: [
+              {
+                key: "disable",
+                label: t("providerCard.action.disable"),
+                showLabel: true,
+                disabledReason: t(
+                  "providerCard.reason.stackDefaultCannotDisable",
+                ),
+                onClick: () => undefined,
+              },
+            ],
           } satisfies CardPresentation,
         },
       ]
@@ -650,13 +671,26 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
 
   const memberItems = memberIds.map((id) => {
     const p = providers.find((x) => x.id === id)!;
+    const disabled = stackDisabled.has(id);
+    const otherProtocol = otherWireProtocol(app, protocolRef, p);
     return {
       provider: p,
       presentation: {
+        dim: disabled,
         // Antigravity：和默认那家协议不同的成员留在名单里，但不发布模型（同后端
         // `stack::agy_unpublished_reason`），换回同协议的默认后恢复
         chips: [
-          otherWireProtocol(app, protocolRef, p)
+          ...(disabled
+            ? [
+                {
+                  key: "disabled",
+                  label: t("providerCard.chip.disabled"),
+                  tone: "warning" as const,
+                  title: t("providerCard.chip.disabledTitle"),
+                },
+              ]
+            : []),
+          otherProtocol
             ? {
                 key: "otherProtocol",
                 label: t("providerCard.chip.otherProtocol"),
@@ -665,8 +699,29 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
               }
             : modelsChip(p),
         ],
-        menuItems: setDefaultItems(p),
+        // 停用的成员不能设为默认：启用后才行（默认那家不能停用）
+        menuItems: setDefaultItems(p).map((item) => ({
+          ...item,
+          disabledReason:
+            item.disabledReason ??
+            (disabled
+              ? t("providerCard.reason.stackDisabledMember")
+              : undefined),
+        })),
         buttons: [
+          disabled
+            ? {
+                key: "enable",
+                label: t("providerCard.action.enable"),
+                showLabel: true,
+                onClick: () => actions.stackSetDisabled(p, false),
+              }
+            : {
+                key: "disable",
+                label: t("providerCard.action.disable"),
+                showLabel: true,
+                onClick: () => actions.stackSetDisabled(p, true),
+              },
           {
             key: "remove",
             label: t("providerCard.action.remove"),
@@ -716,8 +771,11 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
         provider: p,
         presentation: {
           chips: providerNeedsRouting(app, p) ? [chip.needsRoute(p)] : [],
-          // 还没添加的也能直接设为默认：后端会把默认那家一起加进名单
-          menuItems: setDefaultItems(p),
+          // 还没添加的也能直接设为默认：后端会把默认那家一起加进名单。
+          // 临时账号候选还不能当真实供应商编辑 / 设默认，点「添加」后会生成真卡。
+          ...(isWorkBuddyAccountCandidateId(p.id)
+            ? { ephemeral: true }
+            : { menuItems: setDefaultItems(p) }),
           buttons: [
             {
               key: "add",

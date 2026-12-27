@@ -171,6 +171,26 @@ export async function fetchCodexOauthModels(
   });
 }
 
+/** 获取当前小浣熊 OAuth 账号模型目录（id 列表，供模型输入下拉）。 */
+export async function fetchRaccoonOauthModels(
+  accountId?: string | null,
+): Promise<FetchedModel[]> {
+  return invoke("get_raccoon_oauth_models", {
+    accountId: accountId || null,
+  });
+}
+
+/** 获取当前 WorkBuddy OAuth 账号可用的模型列表（/v3/config + 企业模型目录）。 */
+export async function fetchWorkbuddyOauthModels(
+  region: "cn" | "global",
+  accountId?: string | null,
+): Promise<FetchedModel[]> {
+  return invoke("get_workbuddy_oauth_models", {
+    region,
+    accountId: accountId || null,
+  });
+}
+
 /** 获取当前 xAI OAuth 账号可访问的模型列表。 */
 export async function fetchXaiOauthModels(
   accountId?: string | null,

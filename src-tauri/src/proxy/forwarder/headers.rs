@@ -175,6 +175,8 @@ pub(super) fn is_managed_account_upstream_url(url: &str) -> bool {
         || host.ends_with(".githubcopilot.com")
         || (host == "chatgpt.com" && uri.path().starts_with("/backend-api/codex"))
         || (host == "api.x.ai" && uri.path().starts_with("/v1/"))
+        || ((host == "www.workbuddy.cn" || host == "www.workbuddy.ai")
+            && uri.path().starts_with("/v2/chat/completions"))
 }
 
 pub(super) fn headers_contain_proxy_placeholder(headers: &http::HeaderMap) -> bool {
@@ -196,7 +198,12 @@ pub(super) fn should_preserve_exact_header_case(
         return false;
     }
 
-    if is_copilot || provider.is_codex_oauth() || provider.is_xai_oauth() {
+    if is_copilot
+        || provider.is_codex_oauth()
+        || provider.is_xai_oauth()
+        || provider.is_raccoon_oauth()
+        || provider.is_workbuddy_oauth()
+    {
         return false;
     }
 
@@ -396,6 +403,8 @@ pub(super) struct OutboundHeaderPlan<'a> {
     pub(super) upstream_host: Option<String>,
     pub(super) auth_headers: &'a [(http::HeaderName, http::HeaderValue)],
     pub(super) codex_official_auth_passthrough: bool,
+    /// Codex 官方卡的凭据由代理按托管账号注入（不是透传客户端的 Authorization）。
+    pub(super) codex_official_injected_auth: bool,
     pub(super) codex_impersonate_claude_code: bool,
     pub(super) codex_responses_to_anthropic: bool,
     pub(super) codex_responses_to_gemini_native: bool,
@@ -484,8 +493,10 @@ impl OutboundHeaderPlan<'_> {
                 // out of provider storage. `requires_openai_auth = true` makes
                 // Codex send the active ChatGPT authorization, which must reach
                 // the official upstream unchanged. Other credential headers
-                // are still discarded.
+                // are still discarded. 托管账号注入时（聚合分流到不是默认路由
+                // 的官方卡）改用注入的 token，不保留客户端带来的占位凭据。
                 if self.codex_official_auth_passthrough
+                    && !self.codex_official_injected_auth
                     && key_str.eq_ignore_ascii_case("authorization")
                 {
                     saw_auth = true;

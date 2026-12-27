@@ -143,6 +143,25 @@ impl StackRoleBindings {
 
 /// 代理模式的 Stack 模型：这些供应商的模型以带前缀的 id 发布给客户端，选中后请求直达那一家
 /// （`mode::stack`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelAliasMember {
+    /// 供应商 id（必须在 Stack 名单里）。
+    pub provider_id: String,
+    /// 该供应商上游的模型名（不带 `ccs-` 前缀）。
+    pub model: String,
+}
+
+/// 聚合模式的统一模型名：对外只发布一个名字，请求按成员轮流分流到各家模型的组合。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelAlias {
+    /// 对外的统一模型名（例如 `A`）。
+    pub name: String,
+    #[serde(default)]
+    pub members: Vec<ModelAliasMember>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StackState {
     /// Stack 模式：代理模式下发布 Stack 模型、不做故障转移（界面上和路由模式二选一，见
@@ -160,6 +179,13 @@ pub struct StackState {
     /// Claude 聚合模式下各档可选的已发布模型；缺省时跟随默认供应商的首个模型。
     #[serde(default, skip_serializing_if = "StackRoleBindings::is_empty")]
     pub role_bindings: StackRoleBindings,
+    /// 统一模型名（别名）：把多个供应商的同名/同能力模型合并成一个对外的模型名。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_aliases: Vec<ModelAlias>,
+    /// 停用的成员：仍在名单里、保留 key 和统一模型名配置，但不发布模型，直接指向它的请求
+    /// 报「已停用」，统一模型名分流也会跳过它。重新启用即恢复。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -170,6 +196,8 @@ impl StackState {
             && self.members.is_empty()
             && self.keys.is_empty()
             && self.role_bindings.is_empty()
+            && self.model_aliases.is_empty()
+            && self.disabled.is_empty()
             && self.extra.is_empty()
     }
 
@@ -183,6 +211,29 @@ impl StackState {
 
     pub fn is_member(&self, provider_id: &str) -> bool {
         self.members.iter().any(|id| id == provider_id)
+    }
+
+    pub fn is_disabled(&self, provider_id: &str) -> bool {
+        self.disabled.iter().any(|id| id == provider_id)
+    }
+
+    /// 当前启用的统一模型名：去掉已停用的来源模型，来源全停用的别名暂不发布。
+    pub fn enabled_aliases(&self) -> Vec<ModelAlias> {
+        self.model_aliases
+            .iter()
+            .filter_map(|alias| {
+                let members: Vec<ModelAliasMember> = alias
+                    .members
+                    .iter()
+                    .filter(|member| !self.is_disabled(&member.provider_id))
+                    .cloned()
+                    .collect();
+                (!members.is_empty()).then(|| ModelAlias {
+                    name: alias.name.clone(),
+                    members,
+                })
+            })
+            .collect()
     }
 }
 

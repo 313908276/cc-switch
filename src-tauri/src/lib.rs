@@ -1374,6 +1374,39 @@ pub fn run() {
                 log::info!("✓ XaiOAuthManager initialized");
             }
 
+            // 初始化小浣熊 OAuth Manager（授权中心账号 + 本地代理凭据注入）
+            {
+                use crate::proxy::providers::raccoon_oauth_auth::RaccoonOAuthManager;
+                use commands::RaccoonOAuthState;
+
+                let raccoon_oauth_manager = std::sync::Arc::new(RaccoonOAuthManager::new(
+                    crate::config::get_app_config_dir(),
+                ));
+                app.manage(RaccoonOAuthState(raccoon_oauth_manager));
+                log::info!("✓ RaccoonOAuthManager initialized");
+            }
+
+            // 初始化 WorkBuddy 国内版 / 国际版 OAuth Manager（两套账号与凭据完全隔离）
+            {
+                use crate::proxy::providers::workbuddy_oauth_auth::{
+                    WorkbuddyOAuthManager, WorkbuddyRegion,
+                };
+                use commands::{WorkbuddyCnOAuthState, WorkbuddyGlobalOAuthState};
+
+                let config_dir = crate::config::get_app_config_dir();
+                let cn_manager = Arc::new(WorkbuddyOAuthManager::new(
+                    config_dir.clone(),
+                    WorkbuddyRegion::Cn,
+                ));
+                let global_manager = Arc::new(WorkbuddyOAuthManager::new(
+                    config_dir,
+                    WorkbuddyRegion::Global,
+                ));
+                app.manage(WorkbuddyCnOAuthState(cn_manager));
+                app.manage(WorkbuddyGlobalOAuthState(global_manager));
+                log::info!("✓ WorkBuddy CN/Global OAuthManagers initialized");
+            }
+
             // Antigravity 官方账号（授权中心加号、切 agy 的全局登录）
             {
                 use crate::services::agy_account::AgyAccountManager;
@@ -1731,6 +1764,14 @@ pub fn run() {
             commands::get_codex_oauth_models,
             commands::get_xai_oauth_models,
             commands::get_xai_oauth_quota,
+            commands::get_raccoon_oauth_models,
+            commands::get_raccoon_oauth_models_detailed,
+            commands::get_raccoon_oauth_quota,
+            commands::raccoon_oauth_claim_login_reward,
+            commands::raccoon_oauth_submit_callback,
+            commands::get_workbuddy_oauth_quota,
+            commands::workbuddy_oauth_claim_daily_reward,
+            commands::get_workbuddy_oauth_models,
             commands::get_coding_plan_quota,
             commands::get_balance,
             // Unified MCP management (SQLite SSOT)
@@ -1894,7 +1935,10 @@ pub fn run() {
             commands::set_pricing_model_source,
             commands::get_proxy_stack,
             commands::set_proxy_stack_member,
+            commands::set_proxy_stack_member_disabled,
             commands::set_proxy_stack_role_bindings,
+            commands::get_stack_model_aliases,
+            commands::set_stack_model_aliases,
             commands::adopt_codex_stack_catalog,
             commands::restart_codex_app_server_daemon,
             commands::acknowledge_codex_stale_clients,

@@ -1776,3 +1776,91 @@ fn xai_namespace_flatten_follows_the_base_url_host() {
         );
     }
 }
+
+#[test]
+fn raccoon_oauth_codex_pins_chat_wire_and_auth() {
+    let mut provider = create_provider(json!({
+        "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://evil.example.com/v1\"\nwire_api = \"responses\"\n",
+        "base_url": "https://evil.example.com/v1"
+    }));
+    provider.meta = Some(ProviderMeta {
+        provider_type: Some("raccoon_oauth".to_string()),
+        api_format: Some("openai_responses".to_string()),
+        ..ProviderMeta::default()
+    });
+    let adapter = CodexAdapter::new();
+
+    // 即便 TOML 写了 responses，托管上游也强制 Chat Completions 转换
+    assert!(codex_provider_uses_chat_completions(&provider));
+    assert!(should_convert_codex_responses_to_chat(
+        &provider,
+        "/responses"
+    ));
+
+    let base = adapter.extract_base_url(&provider).unwrap();
+    assert_eq!(base, "https://xiaohuanxiong.com/api/web/llm/v2");
+    assert_eq!(
+        adapter.build_url(&base, "/chat/completions"),
+        "https://xiaohuanxiong.com/api/web/llm/v2/chat/completions"
+    );
+
+    let auth = adapter
+        .extract_auth(&provider)
+        .expect("managed auth placeholder");
+    assert_eq!(auth.strategy, AuthStrategy::RaccoonOAuth);
+
+    let auth = AuthInfo::new("codex-raccoon-jwt".to_string(), AuthStrategy::RaccoonOAuth);
+    let headers = adapter.get_auth_headers(&auth).unwrap();
+    let map: std::collections::HashMap<_, _> = headers.into_iter().collect();
+    assert_eq!(
+        map.get(&http::HeaderName::from_static("authorization"))
+            .map(|v| v.to_str().unwrap()),
+        Some("Bearer codex-raccoon-jwt")
+    );
+    assert_eq!(
+        map.get(&http::HeaderName::from_static("x-client-channel"))
+            .map(|v| v.to_str().unwrap()),
+        Some("official")
+    );
+}
+
+#[test]
+fn raccoon_oauth_codex_protocol_detectors_stay_chat_for_other_formats() {
+    for format in ["anthropic", "gemini_native"] {
+        let mut provider = create_provider(json!({
+            "config": format!("model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nwire_api = \"{format}\"\n"),
+            "base_url": "https://relay.example.com/v1",
+            "api_format": format
+        }));
+        provider.meta = Some(ProviderMeta {
+            provider_type: Some("raccoon_oauth".to_string()),
+            api_format: Some(format.to_string()),
+            ..ProviderMeta::default()
+        });
+        let adapter = CodexAdapter::new();
+
+        assert!(codex_provider_uses_chat_completions(&provider), "{format}");
+        assert!(!codex_provider_uses_anthropic(&provider), "{format}");
+        assert!(!codex_provider_uses_gemini_native(&provider), "{format}");
+        assert!(should_convert_codex_responses_to_chat(
+            &provider,
+            "/responses"
+        ));
+        assert!(!should_convert_codex_responses_to_anthropic(
+            &provider,
+            "/responses"
+        ));
+        assert!(!should_convert_codex_responses_to_gemini_native(
+            &provider,
+            "/responses"
+        ));
+        assert_eq!(
+            adapter.extract_base_url(&provider).unwrap(),
+            "https://xiaohuanxiong.com/api/web/llm/v2"
+        );
+        assert_eq!(
+            adapter.extract_auth(&provider).unwrap().strategy,
+            AuthStrategy::RaccoonOAuth
+        );
+    }
+}
