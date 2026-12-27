@@ -37,7 +37,7 @@ use uuid::Uuid;
 
 use crate::proxy::error::ProxyError;
 
-pub const RACCOON_OAUTH_PROVIDER: &str = "raccoon_oauth";
+pub use crate::provider_kind::RACCOON_OAUTH_PROVIDER;
 pub const RACCOON_ORIGIN: &str = "https://xiaohuanxiong.com";
 pub const RACCOON_LLM_BASE: &str = "https://xiaohuanxiong.com/api/web/llm/v2";
 pub const RACCOON_AUTH_BASE: &str = "https://xiaohuanxiong.com/api/web/auth/v1";

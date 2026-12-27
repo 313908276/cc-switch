@@ -402,16 +402,40 @@ export function ProviderList({
       .map((entry) => entry.provider);
   }, [searchKeyword, searchIndex, sortedProviders]);
 
+  // 聚合页「可添加」里的 WorkBuddy 账号候选：不是真实供应商行，只参与本页渲染，
+  // 不进拖拽排序 / 故障转移队列
+  const visibleWorkbuddyAccountCandidates = useMemo(() => {
+    const candidates = switchMode?.workbuddyAccountCandidates ?? [];
+    if (candidates.length === 0 || switchMode?.view !== "stack") return [];
+    if (!searchKeyword) return candidates;
+    return candidates.filter((provider) =>
+      [
+        provider.name,
+        provider.notes,
+        provider.websiteUrl,
+        extractProviderBaseUrl(provider.settingsConfig),
+      ]
+        .filter(Boolean)
+        .join("\n")
+        .toLowerCase()
+        .includes(searchKeyword),
+    );
+  }, [switchMode?.workbuddyAccountCandidates, switchMode?.view, searchKeyword]);
+
   const sections = useMemo<ProviderSection[]>(() => {
     if (switchMode) {
       // 队列按没过滤的全部供应商剔掉已不存在的 id：序号和上下移要按完整队列算，
       // 搜索只决定画哪些卡
       const known = new Set(sortedProviders.map((p) => p.id));
+      const sectionProviders =
+        visibleWorkbuddyAccountCandidates.length > 0
+          ? [...filteredProviders, ...visibleWorkbuddyAccountCandidates]
+          : filteredProviders;
       return buildSwitchSections({
         ...switchMode,
         app: appId,
         t,
-        providers: filteredProviders,
+        providers: sectionProviders,
         routeProvider: sortedProviders.find((p) => p.id === switchMode.routeId),
         queue: switchMode.queue.filter((id) => known.has(id)),
       });
@@ -492,6 +516,7 @@ export function ProviderList({
     t,
     sortedProviders,
     filteredProviders,
+    visibleWorkbuddyAccountCandidates,
     onSwitch,
     onOpenTerminal,
     openclawDefaultModel?.primary,
@@ -753,7 +778,9 @@ export function ProviderList({
         </div>
       )}
 
-      {filteredProviders.length === 0 && !showDshAccountCard ? (
+      {filteredProviders.length === 0 &&
+      visibleWorkbuddyAccountCandidates.length === 0 &&
+      !showDshAccountCard ? (
         <div className="rounded-panel border border-dashed border-border px-6 py-8 text-center text-body text-fg-2">
           {t("provider.noSearchResults", {
             defaultValue: "No providers match your search.",
@@ -816,6 +843,7 @@ interface SortableProviderCardProps {
 }
 
 function SortableProviderCard(props: SortableProviderCardProps) {
+  const ephemeral = Boolean(props.presentation.ephemeral);
   const {
     setNodeRef,
     attributes,
@@ -823,7 +851,7 @@ function SortableProviderCard(props: SortableProviderCardProps) {
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: props.provider.id });
+  } = useSortable({ id: props.provider.id, disabled: ephemeral });
 
   const style: CSSProperties = {
     transform: CSS.Translate.toString(transform),
@@ -836,7 +864,9 @@ function SortableProviderCard(props: SortableProviderCardProps) {
     <div ref={setNodeRef} style={style}>
       <ProviderCard
         {...props}
-        dragHandleProps={{ attributes, listeners, isDragging }}
+        dragHandleProps={
+          ephemeral ? undefined : { attributes, listeners, isDragging }
+        }
       />
     </div>
   );

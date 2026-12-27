@@ -48,7 +48,8 @@ use super::current::{self, Purpose};
 use super::operation;
 use super::stack::{self, StackModel, StackView};
 use super::state::{
-    self, op, Contract, Mode, ModeState, PendingTarget, StackRoleBindings, StackState,
+    self, op, Contract, Mode, ModeState, ModelAlias, ModelAliasMember, PendingTarget,
+    StackRoleBindings, StackState,
 };
 
 /// 有路由模式的应用（[`AppSpec::route_mode`](crate::app_config::AppSpec::route_mode)）：本地路由的
@@ -465,6 +466,8 @@ async fn write_proxy(
         Some(next) => next.clone(),
         None => settled_stack(app)?,
     };
+    // 停用成员不发布、不参与统一模型名分流：发布出去的别名里去掉停用来源。
+    let aliases = stack.enabled_aliases();
     // 各应用把 `contract` 填进 `target` 之后，模式状态和新名单一起落定。
     let pending = |target: ModeState| PendingTarget {
         state: Some(target),
@@ -474,7 +477,7 @@ async fn write_proxy(
     let unchanged = match app {
         AppType::Claude => {
             let members = published_members(state, app, &stack, route)?;
-            let published = stack::claude_published(&members);
+            let published = stack::claude_published_with_aliases(&members, &aliases);
             let (stack_roles, _) = stack::claude_role_models(&members, &stack.role_bindings);
             let others: Vec<&Provider> = members
                 .iter()
@@ -521,6 +524,7 @@ async fn write_proxy(
                 route,
                 base_url: &codex_base_url,
                 stack: &members,
+                aliases: &aliases,
             };
             let mut prepared =
                 codex_direct::prepare(&state.codex_oauth_manager, &owner, &spec).map_err(err)?;
@@ -1453,6 +1457,8 @@ fn add_default(app: &AppType, stack: &mut StackState, route: &Provider) {
     if !stack.is_member(&route.id) {
         stack.members.push(route.id.clone());
     }
+    // 默认那家必须参与路由：之前停用过也一并恢复。
+    stack.disabled.retain(|id| id != &route.id);
 }
 
 /// 增删一家 Stack 供应商。`enabled` 是目标值，不是「切换一下」：以为失败又点一次时，先补完
@@ -1537,6 +1543,8 @@ async fn set_stack_member_locked(
         if !next.is_member(provider_id) {
             next.members.push(provider_id.to_string());
         }
+        // 重新加入（或之前停用过再加）按启用处理。
+        next.disabled.retain(|id| id != provider_id);
     } else {
         let mode = current::mode_state(app);
         if current.enabled && mode.routes_to(provider_id) {
@@ -1546,6 +1554,18 @@ async fn set_stack_member_locked(
             );
         }
         next.members.retain(|id| id != provider_id);
+        next.disabled.retain(|id| id != provider_id);
+        // 移出聚合名单的供应商不能再出现在统一模型名里；空了的统一模型名一起移除。
+        next.model_aliases = next
+            .model_aliases
+            .into_iter()
+            .filter_map(|mut alias| {
+                alias
+                    .members
+                    .retain(|member| member.provider_id != provider_id);
+                (!alias.members.is_empty()).then_some(alias)
+            })
+            .collect();
     }
     if next == current {
         return Ok(());
@@ -1571,6 +1591,76 @@ async fn publish_stack(state: &AppState, app: &AppType, next: StackState) -> Res
             },
         ),
     }
+}
+
+/// 启用 / 停用一家 Stack 成员。停用后仍留在名单里、保留 key 和统一模型名配置，但不发布
+/// 模型，统一模型名分流和直接指向它的请求都不再走它；重新启用即恢复。
+///
+/// 默认那家（正在路由的）不能停用：普通请求都走它。成功时返回提示，失败语义同
+/// [`set_stack_member`]。
+pub async fn set_stack_member_disabled(
+    state: &AppState,
+    app: &AppType,
+    provider_id: &str,
+    disabled: bool,
+) -> Result<Option<&'static str>, StackWriteError> {
+    let _guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
+    if !app.spec().stack {
+        return Err(StackWriteError::unchanged(format!(
+            "{} 不支持聚合的模型 ({} does not support aggregated models)",
+            app.as_str(),
+            app.as_str()
+        )));
+    }
+    settle_locked(state, app).map_err(|error| StackWriteError::unchanged(error.to_string()))?;
+    if let Err(message) = set_stack_member_disabled_locked(state, app, provider_id, disabled).await
+    {
+        let partial = operation::pending_published(&DeviceStore::for_device(), app.as_str())
+            .unwrap_or_else(|error| {
+                log::warn!("读取 {} 的写前意图失败: {error}", app.as_str());
+                None
+            })
+            == Some(true);
+        return Err(StackWriteError { partial, message });
+    }
+    Ok(match app {
+        AppType::Codex => settled_stack(app)
+            .ok()
+            .and_then(|stack| codex_stack_notice(state, &stack)),
+        _ => None,
+    })
+}
+
+async fn set_stack_member_disabled_locked(
+    state: &AppState,
+    app: &AppType,
+    provider_id: &str,
+    disabled: bool,
+) -> Result<(), String> {
+    let current = settled_stack(app)?;
+    if !current.is_member(provider_id) {
+        return Err(
+            "供应商不在聚合名单里 (The provider is not in the aggregation list)".to_string(),
+        );
+    }
+    let mode = current::mode_state(app);
+    if disabled && current.enabled && mode.routes_to(provider_id) {
+        return Err(
+            "默认供应商不能停用，请先把别的供应商设为默认 (The default provider cannot be disabled; set another provider as the default first)"
+                .to_string(),
+        );
+    }
+    let already_disabled = current.is_disabled(provider_id);
+    if already_disabled == disabled {
+        return Ok(());
+    }
+    let mut next = current;
+    if disabled {
+        next.disabled.push(provider_id.to_string());
+    } else {
+        next.disabled.retain(|id| id != provider_id);
+    }
+    publish_stack(state, app, next).await
 }
 
 /// 保存 Claude 聚合模式的四档绑定；锁内校验候选并与客户端契约一起落定。
@@ -1608,13 +1698,15 @@ async fn set_stack_role_bindings_locked(
     let mode = current::mode_state(app);
     let route = mode.proxy_route.as_deref().filter(|_| mode.is_proxy());
     let members = stack::members(&state.db, app, &current, route).map_err(err)?;
+    let enabled_members: Vec<stack::Member> =
+        members.iter().filter(|m| !m.disabled).cloned().collect();
     if bindings == current.role_bindings {
         return Ok(());
     }
     for role in stack::CLAUDE_ROLES {
         if let Some(target) = stack::role_target(&bindings, role) {
             if stack::role_target(&current.role_bindings, role) != Some(target)
-                && stack::claude_role_candidate(&members, target).is_none()
+                && stack::claude_role_candidate(&enabled_members, target).is_none()
             {
                 return Err(format!("{role} 档绑定的模型未在当前聚合名单中发布"));
             }
@@ -1638,6 +1730,208 @@ async fn set_stack_role_bindings_locked(
             ..PendingTarget::default()
         },
     )
+}
+
+/// 这张 Codex 官方卡能不能作为统一模型名的来源。官方账号不能加入聚合名单（只能做路由），
+/// 但它的模型同样能作为统一模型的来源分流：绑定了托管账号（Auth Center 里的 ChatGPT 账号
+/// 卡）的官方卡由代理用账号自己的 token 注入，任何一张都能用；没绑账号的官方卡靠客户端
+/// 自己的 ChatGPT 登录透传，得是当前默认路由，或本机 Codex 正登录着。
+fn codex_official_alias_card(provider: &Provider, route: Option<&str>) -> bool {
+    if !codex_direct::is_official(provider)
+        || !crate::proxy::providers::is_codex_official_provider(provider)
+    {
+        return false;
+    }
+    if codex_direct::managed_account(provider).is_some() {
+        return true;
+    }
+    route == Some(provider.id.as_str()) || codex_direct::live_chatgpt_login_present()
+}
+
+/// 统一模型名的来源是否可以是 Codex 官方账号（见 [`codex_official_alias_card`]）。
+fn codex_official_alias_source(
+    state: &AppState,
+    app: &AppType,
+    provider_id: &str,
+) -> Result<bool, String> {
+    if *app != AppType::Codex {
+        return Ok(false);
+    }
+    let Some(provider) = provider(state, app, provider_id)? else {
+        return Ok(false);
+    };
+    let mode = current::mode_state(app);
+    let route = mode.proxy_route.as_deref().filter(|_| mode.is_proxy());
+    Ok(codex_official_alias_card(&provider, route))
+}
+
+/// 统一模型名（聚合别名）面板的数据：当前保存的别名 + 聚合名单里所有供应商的可选模型。
+pub fn stack_aliases_view(
+    state: &AppState,
+    app: &AppType,
+) -> Result<stack::StackAliasesView, String> {
+    if !matches!(app, AppType::Claude | AppType::Codex) {
+        return Ok(stack::StackAliasesView::default());
+    }
+    let stack = settled_stack(app)?;
+    let members = stack::members(&state.db, app, &stack, None).map_err(err)?;
+    // 停用的成员也列出来：已保存的统一模型名里可能还引用它（分流时会跳过），界面上要把
+    // 名称显示出来，也方便启用前先保留配置。
+    let mut candidates = Vec::new();
+    // Codex 官方账号卡不在聚合名单里（官方账号不能加入聚合，只能做默认路由），但它们的
+    // 原生模型同样可以作为统一模型名的来源，和第三方成员轮流分流。
+    if *app == AppType::Codex {
+        let mode = current::mode_state(app);
+        let route = mode.proxy_route.as_deref().filter(|_| mode.is_proxy());
+        let providers = state
+            .db
+            .get_provider_rows(app)
+            .map_err(err)?
+            .into_readable("统一模型名");
+        for provider in providers.values() {
+            if !codex_official_alias_card(provider, route) {
+                continue;
+            }
+            // 默认路由的官方卡按已发布的目录（和客户端看到的一致）；其余官方卡按官方模型列表。
+            let mut models = if route == Some(provider.id.as_str()) {
+                codex_direct::published_official_alias_models(provider)
+            } else {
+                Vec::new()
+            };
+            if models.is_empty() {
+                models = codex_direct::official_alias_models(provider);
+            }
+            let key = stack.key_of(&provider.id).unwrap_or_default().to_string();
+            for (model, display_name) in models {
+                candidates.push(stack::StackAliasCandidate {
+                    provider_id: provider.id.clone(),
+                    provider_name: provider.name.clone(),
+                    provider_key: key.clone(),
+                    display_name,
+                    model,
+                });
+            }
+        }
+    }
+    for member in &members {
+        match app {
+            AppType::Claude => {
+                for model in stack::claude_models(&member.key, &member.provider) {
+                    let normalized = crate::proxy::model_mapper::strip_one_m_suffix_for_upstream(
+                        model.upstream.trim(),
+                    )
+                    .trim()
+                    .to_string();
+                    candidates.push(stack::StackAliasCandidate {
+                        provider_id: member.provider.id.clone(),
+                        provider_name: member.provider.name.clone(),
+                        provider_key: member.key.clone(),
+                        display_name: model.name,
+                        model: normalized,
+                    });
+                }
+            }
+            AppType::Codex => {
+                let config = member
+                    .provider
+                    .settings_config
+                    .get("config")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                for model in crate::codex_config::codex_published_models(
+                    &member.provider.settings_config,
+                    config,
+                ) {
+                    candidates.push(stack::StackAliasCandidate {
+                        provider_id: member.provider.id.clone(),
+                        provider_name: member.provider.name.clone(),
+                        provider_key: member.key.clone(),
+                        display_name: model.clone(),
+                        model,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(stack::StackAliasesView {
+        aliases: stack.model_aliases,
+        candidates,
+    })
+}
+
+/// 保存统一模型名（聚合别名）：成员轮流分流，同时把被收录的成员模型从客户端模型列表里隐藏，
+/// 改用统一名发布。锁内校验并和客户端契约一起落定。
+pub async fn set_stack_model_aliases(
+    state: &AppState,
+    app: &AppType,
+    aliases: Vec<ModelAlias>,
+) -> Result<(), StackWriteError> {
+    if !matches!(app, AppType::Claude | AppType::Codex) {
+        return Err(StackWriteError::unchanged(
+            "只有 Claude Code、Codex 的聚合模式支持统一模型名",
+        ));
+    }
+    let _guard = lock_settled(state, app)
+        .await
+        .map_err(|error| StackWriteError::unchanged(error.to_string()))?;
+    if let Err(message) = set_stack_model_aliases_locked(state, app, aliases).await {
+        let partial = operation::pending_published(&DeviceStore::for_device(), app.as_str())
+            .unwrap_or_else(|error| {
+                log::warn!("读取 {} 的写前意图失败: {error}", app.as_str());
+                None
+            })
+            == Some(true);
+        return Err(StackWriteError { partial, message });
+    }
+    Ok(())
+}
+
+async fn set_stack_model_aliases_locked(
+    state: &AppState,
+    app: &AppType,
+    aliases: Vec<ModelAlias>,
+) -> Result<(), String> {
+    let current = settled_stack(app)?;
+    let mut normalized: Vec<ModelAlias> = Vec::new();
+    let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for alias in aliases {
+        let name = alias.name.trim().to_string();
+        stack::validate_alias_name(&name).map_err(|message| message.to_string())?;
+        if !names.insert(name.clone()) {
+            return Err(format!("统一模型名「{name}」重复"));
+        }
+        let mut members: Vec<ModelAliasMember> = Vec::new();
+        for member in alias.members {
+            let provider_id = member.provider_id.trim().to_string();
+            let model = member.model.trim().to_string();
+            if provider_id.is_empty() || model.is_empty() {
+                continue;
+            }
+            if !current.is_member(&provider_id)
+                && !codex_official_alias_source(state, app, &provider_id)?
+            {
+                return Err(format!("统一模型名「{name}」引用的供应商已不在聚合名单里"));
+            }
+            if members
+                .iter()
+                .any(|existing| existing.provider_id == provider_id && existing.model == model)
+            {
+                continue;
+            }
+            members.push(ModelAliasMember { provider_id, model });
+        }
+        if members.is_empty() {
+            return Err(format!("统一模型名「{name}」至少需要选择一个来源模型"));
+        }
+        normalized.push(ModelAlias { name, members });
+    }
+    if normalized == current.model_aliases {
+        return Ok(());
+    }
+    let mut next = current;
+    next.model_aliases = normalized;
+    publish_stack(state, app, next).await
 }
 
 /// 拖动排序后让 Stack 名单跟界面顺序一致：名单顺序就是客户端看到的聚合模型顺序（Codex 的
@@ -1681,6 +1975,12 @@ pub fn stack_views(state: &AppState, app: &AppType) -> Result<StackView, String>
     let mode = current::mode_state(app);
     let route = mode.proxy_route.as_deref().filter(|_| mode.is_proxy());
     let members = stack::members(&state.db, app, &stack, route).map_err(err)?;
+    // 停用的成员仍列在名单里（界面上可以重新启用），但不算进可选的模型 / 档位候选。
+    let enabled_members: Vec<stack::Member> = members
+        .iter()
+        .filter(|member| !member.disabled)
+        .cloned()
+        .collect();
     let (notice, notice_reasons) = match app {
         AppType::Codex => codex_stack_notice_with_reasons(state, &stack)
             .map_or((None, Vec::new()), |(notice, reasons)| {
@@ -1692,7 +1992,7 @@ pub fn stack_views(state: &AppState, app: &AppType) -> Result<StackView, String>
     // 那家去掉它的 `ccs-*` 模型；官方默认供应商的原生模型保留。
     let subagent_models = match app {
         AppType::Codex => {
-            let mut choices = codex_direct::stack_subagent_choices(&members);
+            let mut choices = codex_direct::stack_subagent_choices(&enabled_members);
             if stack.enabled {
                 if let Some(route) = route {
                     if let Some(provider) = state.db.get_provider_by_id(route, app).map_err(err)? {
@@ -1715,14 +2015,14 @@ pub fn stack_views(state: &AppState, app: &AppType) -> Result<StackView, String>
     };
     if matches!(app, AppType::Claude) {
         view.role_bindings = Some(stack::claude_current_bindings(
-            &members,
+            &enabled_members,
             &stack.role_bindings,
         ));
-        view.role_defaults = stack::claude_tier_defaults(&members)
+        view.role_defaults = stack::claude_tier_defaults(&enabled_members)
             .into_iter()
             .map(|(role, model)| (role, model.name))
             .collect();
-        view.role_candidates = members
+        view.role_candidates = enabled_members
             .iter()
             .flat_map(|member| {
                 stack::claude_models(&member.key, &member.provider)
@@ -1736,9 +2036,38 @@ pub fn stack_views(state: &AppState, app: &AppType) -> Result<StackView, String>
                     })
             })
             .collect();
-        view.role_invalid = stack::claude_role_models(&members, &stack.role_bindings).1;
+        view.role_invalid = stack::claude_role_models(&enabled_members, &stack.role_bindings).1;
     }
     Ok(view)
+}
+
+/// 聚合生效时客户端实际接入的地址和密钥（按应用拼好前缀和凭据）。地址来自当前代理端口和
+/// 客户端连接地址设置；Claude Desktop 的网关令牌读不出来时返回 `None`，不显示半份信息。
+fn stack_endpoint(
+    db: &crate::database::Database,
+    app: &AppType,
+    proxy_url: &str,
+    codex_base_url: &str,
+) -> Option<stack::StackEndpoint> {
+    let placeholder = || PROXY_TOKEN_PLACEHOLDER.to_string();
+    let (base_url, api_key) = match app {
+        AppType::Codex => (codex_base_url.to_string(), placeholder()),
+        AppType::Claude => (proxy_url.to_string(), placeholder()),
+        AppType::Agy => (
+            format!(
+                "{}{}",
+                proxy_url.trim_end_matches('/'),
+                agy_project::PROXY_PREFIX
+            ),
+            placeholder(),
+        ),
+        AppType::ClaudeDesktop => (
+            claude_desktop_config::gateway_base_url(proxy_url),
+            claude_desktop_config::get_or_create_gateway_token(db).ok()?,
+        ),
+        _ => return None,
+    };
+    Some(stack::StackEndpoint { base_url, api_key })
 }
 
 /// [`stack_views`] 再加上 Codex 客户端是否可能缓存旧登录或模型列表（要读进程表，放到阻塞线程
@@ -1748,6 +2077,11 @@ pub fn stack_views(state: &AppState, app: &AppType) -> Result<StackView, String>
 /// 的目录时启动的客户端还拿着它。
 pub async fn stack_view_with_clients(state: &AppState, app: &AppType) -> Result<StackView, String> {
     let mut view = stack_views(state, app)?;
+    if view.active {
+        if let Ok((proxy_url, codex_base_url)) = state.proxy_service.build_proxy_urls().await {
+            view.endpoint = stack_endpoint(&state.db, app, &proxy_url, &codex_base_url);
+        }
+    }
     if matches!(app, AppType::Codex) {
         let check_catalog = view.notice != Some("routeOwnsCatalog");
         (view.stale_clients, view.stale_revision) = codex_direct::off_runtime(move || {
@@ -1968,8 +2302,10 @@ fn codex_official_login_now(
     let Some((mode, route)) = attached_route(state, app)? else {
         return Ok(None);
     };
-    let members = published_members(state, app, &settled_stack(app)?, &route)?;
-    if !codex_direct::needs_official_rows(&route, &members) {
+    let stack = settled_stack(app)?;
+    let members = published_members(state, app, &stack, &route)?;
+    let aliases = stack.enabled_aliases();
+    if !codex_direct::needs_official_rows(&route, &members, &aliases) {
         return Ok(None);
     }
     let live_now = LiveNow::of(state, app, &mode)?;
@@ -1979,6 +2315,7 @@ fn codex_official_login_now(
         route: &route,
         base_url: &base_url,
         stack: &members,
+        aliases: &aliases,
     };
     let prepared = codex_direct::prepare(&state.codex_oauth_manager, &owner, &spec).map_err(err)?;
     codex_direct::predicted_official_login(&state.db, &owner, &spec, &prepared)

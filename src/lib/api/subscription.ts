@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { RaccoonQuotaSnapshot } from "./auth";
+import type { RaccoonQuotaSnapshot, WorkbuddyQuotaSnapshot } from "./auth";
 import type {
   AgyAccountQuota,
   ClaudeAccountPlan,
@@ -21,6 +21,11 @@ export const subscriptionApi = {
     accountId: string | null,
   ): Promise<RaccoonQuotaSnapshot> =>
     invoke("get_raccoon_oauth_quota", { accountId }),
+  getWorkbuddyOauthQuota: (
+    region: "cn" | "global",
+    accountId: string | null,
+  ): Promise<WorkbuddyQuotaSnapshot> =>
+    invoke("get_workbuddy_oauth_quota", { region, accountId }),
   /** 绑了账号的 Claude 官方卡：按那个账号自己的登录查，带上它的套餐 */
   getClaudeAccountQuota: (accountId: string): Promise<ClaudeAccountQuota> =>
     invoke("get_claude_account_quota", { accountId }),

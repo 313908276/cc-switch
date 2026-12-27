@@ -9,6 +9,9 @@
 use crate::provider::Provider;
 
 const COPILOT_URL_MARKER: &str = "githubcopilot.com";
+pub const RACCOON_OAUTH_PROVIDER: &str = "raccoon_oauth";
+pub const WORKBUDDY_CN_OAUTH_PROVIDER: &str = "workbuddy_cn_oauth";
+pub const WORKBUDDY_GLOBAL_OAUTH_PROVIDER: &str = "workbuddy_global_oauth";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
@@ -16,6 +19,8 @@ pub enum ProviderKind {
     CodexOAuth,
     XaiOAuth,
     RaccoonOAuth,
+    WorkbuddyCnOAuth,
+    WorkbuddyGlobalOAuth,
 }
 
 impl ProviderKind {
@@ -25,7 +30,9 @@ impl ProviderKind {
             "github_copilot" => Some(Self::GitHubCopilot),
             "codex_oauth" => Some(Self::CodexOAuth),
             "xai_oauth" => Some(Self::XaiOAuth),
-            "raccoon_oauth" => Some(Self::RaccoonOAuth),
+            RACCOON_OAUTH_PROVIDER => Some(Self::RaccoonOAuth),
+            WORKBUDDY_CN_OAUTH_PROVIDER => Some(Self::WorkbuddyCnOAuth),
+            WORKBUDDY_GLOBAL_OAUTH_PROVIDER => Some(Self::WorkbuddyGlobalOAuth),
             _ => None,
         }
     }
@@ -39,7 +46,12 @@ impl ProviderKind {
     /// Other declared kinds keep the historical Copilot URL precedence.
     pub fn of(provider: &Provider) -> Option<Self> {
         let declared = Self::declared(provider);
-        if declared == Some(Self::RaccoonOAuth) {
+        if matches!(
+            declared,
+            Some(
+                Self::RaccoonOAuth | Self::WorkbuddyCnOAuth | Self::WorkbuddyGlobalOAuth
+            )
+        ) {
             return declared;
         }
         let legacy_copilot_url = provider
@@ -87,6 +99,14 @@ mod tests {
             (Some("codex_oauth"), Some(ProviderKind::CodexOAuth)),
             (Some("xai_oauth"), Some(ProviderKind::XaiOAuth)),
             (Some("raccoon_oauth"), Some(ProviderKind::RaccoonOAuth)),
+            (
+                Some("workbuddy_cn_oauth"),
+                Some(ProviderKind::WorkbuddyCnOAuth),
+            ),
+            (
+                Some("workbuddy_global_oauth"),
+                Some(ProviderKind::WorkbuddyGlobalOAuth),
+            ),
             (Some("newapi"), None),
             (None, None),
         ];
@@ -164,6 +184,10 @@ mod tests {
         "Some(\"codex_oauth\")",
         "Some(\"xai_oauth\")",
         "Some(\"raccoon_oauth\")",
+        "workbuddy_cn_oauth",
+        "workbuddy_global_oauth",
+        "Some(\"workbuddy_cn_oauth\")",
+        "Some(\"workbuddy_global_oauth\")",
         "\"github_copilot\" | ",
     ];
 

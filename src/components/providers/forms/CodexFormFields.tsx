@@ -74,6 +74,9 @@ import {
 import { XaiOAuthSection } from "./XaiOAuthSection";
 import { RaccoonOAuthSection } from "./RaccoonOAuthSection";
 import {
+  WorkBuddyOAuthSection,
+} from "./WorkBuddyOAuthSection";
+import {
   copilotGetModels,
   copilotGetModelsForAccount,
   type CopilotModel,
@@ -87,6 +90,7 @@ import {
   fetchModelsForConfig,
   fetchXaiOauthModels,
   fetchRaccoonOauthModels,
+  fetchWorkbuddyOauthModels,
   modelFetchRequestHeaders,
   showFetchModelsError,
   type FetchedModel,
@@ -176,6 +180,14 @@ interface CodexFormFieldsProps {
   isRaccoonOauthAuthenticated?: boolean;
   selectedRaccoonAccountId?: string | null;
   onRaccoonAccountSelect?: (accountId: string | null) => void;
+  isWorkBuddyCnOauthPreset?: boolean;
+  isWorkBuddyCnOauthAuthenticated?: boolean;
+  selectedWorkBuddyCnAccountId?: string | null;
+  onWorkBuddyCnAccountSelect?: (accountId: string | null) => void;
+  isWorkBuddyGlobalOauthPreset?: boolean;
+  isWorkBuddyGlobalOauthAuthenticated?: boolean;
+  selectedWorkBuddyGlobalAccountId?: string | null;
+  onWorkBuddyGlobalAccountSelect?: (accountId: string | null) => void;
   // API Key
   codexApiKey: string;
   onApiKeyChange: (key: string) => void;
@@ -470,6 +482,14 @@ export function CodexFormFields({
   isRaccoonOauthAuthenticated,
   selectedRaccoonAccountId,
   onRaccoonAccountSelect,
+  isWorkBuddyCnOauthPreset,
+  isWorkBuddyCnOauthAuthenticated,
+  selectedWorkBuddyCnAccountId,
+  onWorkBuddyCnAccountSelect,
+  isWorkBuddyGlobalOauthPreset,
+  isWorkBuddyGlobalOauthAuthenticated,
+  selectedWorkBuddyGlobalAccountId,
+  onWorkBuddyGlobalAccountSelect,
   codexApiKey,
   onApiKeyChange,
   category,
@@ -535,6 +555,13 @@ export function CodexFormFields({
   actionsRef,
 }: CodexFormFieldsProps) {
   const { t } = useTranslation();
+  const isWorkBuddyOauthPreset = Boolean(
+    isWorkBuddyCnOauthPreset || isWorkBuddyGlobalOauthPreset,
+  );
+  const isWorkBuddyOauthAuthenticated = Boolean(
+    (isWorkBuddyCnOauthPreset && isWorkBuddyCnOauthAuthenticated) ||
+      (isWorkBuddyGlobalOauthPreset && isWorkBuddyGlobalOauthAuthenticated),
+  );
 
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
@@ -562,6 +589,10 @@ export function CodexFormFields({
     isRaccoonOauthPreset,
     isRaccoonOauthAuthenticated,
     selectedRaccoonAccountId,
+    isWorkBuddyCnOauthPreset,
+    isWorkBuddyGlobalOauthPreset,
+    selectedWorkBuddyCnAccountId,
+    selectedWorkBuddyGlobalAccountId,
   ]);
   // 思考能力随 Chat 格式显示（仅 Chat Completions 转换路径用得上）；模型映射常驻
   //（填了才生成 catalog）。两者都已与「路由接管」概念解耦。
@@ -608,19 +639,26 @@ export function CodexFormFields({
     !!maxOutputTokens ||
     isFullUrl;
   const [advancedExpanded, setAdvancedExpanded] = useState(
-    isXaiOauthPreset || isRaccoonOauthPreset ? false : hasAnyAdvancedValue,
+    isXaiOauthPreset || isRaccoonOauthPreset || isWorkBuddyOauthPreset
+      ? false
+      : hasAnyAdvancedValue,
   );
 
   // 预设/编辑加载填充高级值后自动展开（仅从折叠→展开，不会自动折叠）；
   // xAI OAuth 托管预设的高级值都是预设自带的，无需展示，保持折叠
   useEffect(() => {
-    if (isXaiOauthPreset || isRaccoonOauthPreset) {
+    if (isXaiOauthPreset || isRaccoonOauthPreset || isWorkBuddyOauthPreset) {
       return;
     }
     if (hasAnyAdvancedValue) {
       setAdvancedExpanded(true);
     }
-  }, [hasAnyAdvancedValue, isXaiOauthPreset, isRaccoonOauthPreset]);
+  }, [
+    hasAnyAdvancedValue,
+    isXaiOauthPreset,
+    isRaccoonOauthPreset,
+    isWorkBuddyOauthPreset,
+  ]);
 
   // Stack 布局的高级区（思考能力、Anthropic 专有项、User-Agent、请求覆盖）：填了 UA 或请求
   // 覆盖才展开，其余多是预设自带的。
@@ -761,6 +799,28 @@ export function CodexFormFields({
   );
 
   const handleFetchModels = useCallback(() => {
+    if (isWorkBuddyOauthPreset) {
+      if (!isWorkBuddyOauthAuthenticated) {
+        toast.error(
+          t("workbuddyOauth.loginRequired", {
+            defaultValue: "请先登录 WorkBuddy 账号",
+          }),
+        );
+        return;
+      }
+      const region: "cn" | "global" = isWorkBuddyCnOauthPreset
+        ? "cn"
+        : "global";
+      const accountId = isWorkBuddyCnOauthPreset
+        ? selectedWorkBuddyCnAccountId
+        : selectedWorkBuddyGlobalAccountId;
+      runModelFetch(
+        () => fetchWorkbuddyOauthModels(region, accountId ?? null),
+        receiveFetchedModels,
+        "[WorkBuddyOAuth] Failed to fetch models:",
+      );
+      return;
+    }
     if (isCopilotPreset) {
       if (!isCopilotAuthenticated) {
         toast.error(
@@ -957,6 +1017,11 @@ export function CodexFormFields({
     isRaccoonOauthPreset,
     isRaccoonOauthAuthenticated,
     selectedRaccoonAccountId,
+    isWorkBuddyOauthPreset,
+    isWorkBuddyOauthAuthenticated,
+    isWorkBuddyCnOauthPreset,
+    selectedWorkBuddyCnAccountId,
+    selectedWorkBuddyGlobalAccountId,
     t,
   ]);
 
@@ -1886,6 +1951,30 @@ export function CodexFormFields({
           }
         />
       )}
+      {isWorkBuddyCnOauthPreset && (
+        <WorkBuddyOAuthSection
+          region="cn"
+          selectedAccountId={selectedWorkBuddyCnAccountId}
+          onAccountSelect={onWorkBuddyCnAccountSelect}
+          onManageAccounts={
+            onManageAuthAccounts
+              ? () => onManageAuthAccounts("workbuddy_cn_oauth")
+              : undefined
+          }
+        />
+      )}
+      {isWorkBuddyGlobalOauthPreset && (
+        <WorkBuddyOAuthSection
+          region="global"
+          selectedAccountId={selectedWorkBuddyGlobalAccountId}
+          onAccountSelect={onWorkBuddyGlobalAccountSelect}
+          onManageAccounts={
+            onManageAuthAccounts
+              ? () => onManageAuthAccounts("workbuddy_global_oauth")
+              : undefined
+          }
+        />
+      )}
     </>
   );
 
@@ -1895,6 +1984,7 @@ export function CodexFormFields({
       {!isCopilotPreset &&
         !isXaiOauthPreset &&
         !isRaccoonOauthPreset &&
+        !isWorkBuddyOauthPreset &&
         category !== "official" && (
           <ApiKeySection
             id="codexApiKey"
@@ -1927,7 +2017,8 @@ export function CodexFormFields({
       {shouldShowSpeedTest &&
         !isCopilotPreset &&
         !isXaiOauthPreset &&
-        !isRaccoonOauthPreset && (
+        !isRaccoonOauthPreset &&
+        !isWorkBuddyOauthPreset && (
           <EndpointField
             id="codexBaseUrl"
             label={t("codexConfig.apiUrlLabel")}
@@ -1955,7 +2046,8 @@ export function CodexFormFields({
     shouldShowSpeedTest &&
     !isCopilotPreset &&
     !isXaiOauthPreset &&
-    !isRaccoonOauthPreset;
+    !isRaccoonOauthPreset &&
+    !isWorkBuddyOauthPreset;
   const fullUrlToggle = (
     <FullUrlToggle
       checked={isFullUrl}
@@ -2069,7 +2161,8 @@ export function CodexFormFields({
   // 模型列表每行的工具模式。xAI 登录的请求一律经路由，路由会去掉 xAI 不收的自定义工具，
   // Code Mode 靠的正是它，所以不显示。
   const renderCatalogToolModeSelect = (row: CodexCatalogRow, index: number) => {
-    if (isXaiOauthPreset || isRaccoonOauthPreset) return null;
+    if (isXaiOauthPreset || isRaccoonOauthPreset || isWorkBuddyOauthPreset)
+      return null;
     const label = t("codexConfig.catalogToolModeLabel", {
       defaultValue: "工具模式",
     });
@@ -2216,7 +2309,10 @@ export function CodexFormFields({
 
   if (variant === "stack") {
     const showFormatFields =
-      shouldShowSpeedTest && !isXaiOauthPreset && !isRaccoonOauthPreset;
+      shouldShowSpeedTest &&
+      !isXaiOauthPreset &&
+      !isRaccoonOauthPreset &&
+      !isWorkBuddyOauthPreset;
     const showReasoning = isChatFormat && canEditReasoning;
     // Copilot 不显示 UA 和请求覆盖，Responses 格式下高级区就空了。
     const hasStackAdvancedContent =
@@ -2591,7 +2687,8 @@ export function CodexFormFields({
                 other providers retain their existing format controls. */}
             {(shouldShowSpeedTest || isCopilotPreset) &&
               !isXaiOauthPreset &&
-              !isRaccoonOauthPreset && (
+              !isRaccoonOauthPreset &&
+              !isWorkBuddyOauthPreset && (
                 <div className="space-y-3">
                   {upstreamFormatSelect}
                   {isAnthropicFormat && anthropicAuthFieldSelect}

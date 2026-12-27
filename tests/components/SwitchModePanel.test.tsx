@@ -192,6 +192,54 @@ describe("SwitchModePanel — Stack mode", () => {
     );
   });
 
+  it("shows the aggregation endpoint and key only while aggregation is active", async () => {
+    mockMode("stack", "route");
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_proxy_stack`, () =>
+        HttpResponse.json({
+          active: true,
+          members: [{ providerId: "route", modelIds: ["gpt-5"], route: true }],
+          endpoint: {
+            baseUrl: "http://127.0.0.1:15721/v1",
+            apiKey: "PROXY_MANAGED",
+          },
+        }),
+      ),
+    );
+    renderPanel("codex", { route: provider("route") });
+
+    expect(
+      await screen.findByText("http://127.0.0.1:15721/v1"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("PROXY_MANAGED")).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: "mode.endpoint.copy" }),
+    ).toHaveLength(2);
+  });
+
+  it("hides the aggregation endpoint outside an active Stack mode", async () => {
+    mockMode("stack", "route");
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_proxy_stack`, () =>
+        HttpResponse.json({
+          active: true,
+          members: [{ providerId: "route", modelIds: ["gpt-5"], route: true }],
+          endpoint: {
+            baseUrl: "http://127.0.0.1:15721/v1",
+            apiKey: "PROXY_MANAGED",
+          },
+        }),
+      ),
+    );
+    renderPanel("codex", { route: provider("route") });
+    await screen.findByText("http://127.0.0.1:15721/v1");
+
+    fireEvent.click(screen.getByRole("button", { name: "mode.names.route" }));
+    expect(
+      screen.queryByText("http://127.0.0.1:15721/v1"),
+    ).not.toBeInTheDocument();
+  });
+
   it("has no aggregation settings for Claude Code", async () => {
     mockMode("stack", "route");
     server.use(

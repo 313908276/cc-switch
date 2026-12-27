@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { badgeVariants } from "@/components/ui/badge";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { cn } from "@/lib/utils";
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
@@ -19,6 +19,7 @@ import {
   useProxyStack,
   useProxyStatusQuery,
   useSetProxyStackMember,
+  useSetProxyStackMemberDisabled,
 } from "@/lib/query/proxy";
 import {
   useAddToFailoverQueue,
@@ -28,6 +29,13 @@ import {
   useSetAutoFailoverEnabled,
 } from "@/lib/query/failover";
 import { useModeActions } from "@/hooks/useModeActions";
+import { useAddProviderMutation } from "@/lib/query/mutations";
+import { managedAuthStatusQuery } from "@/lib/query/managedAuth";
+import {
+  buildWorkBuddyAccountCandidates,
+  buildWorkBuddyAccountProviderPayload,
+  type WorkBuddyAccountCandidate,
+} from "@/components/providers/workbuddyAccountCandidates";
 import { getRoutingReason } from "@/utils/routingReason";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import {
@@ -60,8 +68,10 @@ import {
   type StackSubagentValue,
 } from "./StackSubagentFields";
 import { RouteSettingsSheet } from "./RouteSettingsSheet";
+import { StackEndpointCard } from "./StackEndpointCard";
 import { StackSettingsSheet } from "./StackSettingsSheet";
 import { ClaudeStackSettingsSheet } from "./ClaudeStackSettingsSheet";
+import { StackAliasesSheet } from "./StackAliasesSheet";
 import { useCodexPauseOfficialLogin } from "./CodexPauseOfficialLogin";
 import { useDesktopConfigMessages } from "./useDesktopConfigMessages";
 import { type AppIdWith, appHas } from "@/config/appSpecs";
@@ -158,6 +168,7 @@ export function SwitchModePanel({
   const removeFromQueue = useRemoveFromFailoverQueue();
   const { data: stack } = useProxyStack(app, appHas(app, "stack"));
   const setStackMember = useSetProxyStackMember();
+  const setStackMemberDisabled = useSetProxyStackMemberDisabled();
   const adoptCatalog = useAdoptCodexStackCatalog();
   const modeActions = useModeActions(app);
   const desktopMessages = useDesktopConfigMessages(app === "claude-desktop");
@@ -171,6 +182,7 @@ export function SwitchModePanel({
   const [dialog, setDialog] = useState<ModeDialogState | null>(null);
   const [routeSettingsOpen, setRouteSettingsOpen] = useState(false);
   const [stackSettingsOpen, setStackSettingsOpen] = useState(false);
+  const [stackAliasesOpen, setStackAliasesOpen] = useState(false);
   const [confirmFailover, setConfirmFailover] = useState(false);
   // 关掉的是哪一代（staleRevision）。面板按应用卸载，所以记在组件外面。
   // 只切换应用、目录和登录都没换代，保持关闭。切走再切回会换代，重新显示。
@@ -204,6 +216,112 @@ export function SwitchModePanel({
     }
     return members;
   }, [stack?.members]);
+
+  // 聚合页「可添加」里补上还没被供应商卡绑定的 WorkBuddy 账号（国内版 / 国际版各自隔离）
+  const workbuddyStatusEnabled = app === "claude" || app === "codex";
+  const { data: workbuddyCnStatus } = useQuery({
+    ...managedAuthStatusQuery("workbuddy_cn_oauth"),
+    enabled: workbuddyStatusEnabled,
+    refetchInterval: 15_000,
+  });
+  const { data: workbuddyGlobalStatus } = useQuery({
+    ...managedAuthStatusQuery("workbuddy_global_oauth"),
+    enabled: workbuddyStatusEnabled,
+    refetchInterval: 15_000,
+  });
+  const stackMemberIds = useMemo(
+    () => new Set((stack?.members ?? []).map((member) => member.providerId)),
+    [stack?.members],
+  );
+  const stackDisabledIds = useMemo(
+    () =>
+      new Set(
+        (stack?.members ?? [])
+          .filter((member) => member.disabled)
+          .map((member) => member.providerId),
+      ),
+    [stack?.members],
+  );
+  const workbuddyCandidates = useMemo(
+    () =>
+      buildWorkBuddyAccountCandidates({
+        app,
+        providers: providerList,
+        stackMemberIds,
+        statuses: {
+          workbuddy_cn_oauth: workbuddyCnStatus,
+          workbuddy_global_oauth: workbuddyGlobalStatus,
+        },
+      }),
+    [
+      app,
+      providerList,
+      stackMemberIds,
+      workbuddyCnStatus,
+      workbuddyGlobalStatus,
+    ],
+  );
+  const addProviderMutation = useAddProviderMutation(app);
+  const [creatingCandidateIds, setCreatingCandidateIds] = useState<string[]>(
+    [],
+  );
+  const creatingCandidateIdsRef = useRef<Set<string>>(new Set());
+  const creatingCandidateSet = useMemo(
+    () => new Set(creatingCandidateIds),
+    [creatingCandidateIds],
+  );
+  const workbuddyCandidateById = useMemo(
+    () =>
+      new Map(
+        workbuddyCandidates.map((candidate) => [
+          candidate.provider.id,
+          candidate,
+        ]),
+      ),
+    [workbuddyCandidates],
+  );
+  const visibleWorkbuddyCandidateProviders = useMemo(
+    () =>
+      workbuddyCandidates
+        .filter((candidate) => !creatingCandidateSet.has(candidate.provider.id))
+        .map((candidate) => candidate.provider),
+    [workbuddyCandidates, creatingCandidateSet],
+  );
+  // 点「添加」：按模板克隆一份配置、绑到该账号生成真实供应商卡，再把它加进聚合名单
+  const addWorkbuddyAccountCandidate = async (
+    candidate: WorkBuddyAccountCandidate,
+  ) => {
+    const candidateId = candidate.provider.id;
+    if (creatingCandidateIdsRef.current.has(candidateId)) return;
+    const template = providers[candidate.templateProviderId];
+    if (!template) {
+      toast.error(
+        t("notifications.addFailed", {
+          defaultValue: "添加供应商失败: {{error}}",
+          error: t("common.unknown"),
+        }),
+      );
+      return;
+    }
+    creatingCandidateIdsRef.current.add(candidateId);
+    setCreatingCandidateIds([...creatingCandidateIdsRef.current]);
+    try {
+      const result = await addProviderMutation.mutateAsync(
+        buildWorkBuddyAccountProviderPayload(template, candidate),
+      );
+      await setStackMember.mutateAsync({
+        appType: app,
+        providerId: result.provider.id,
+        enabled: true,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["providers", app] });
+    } catch (error) {
+      console.error("[WorkBuddy] 添加账号供应商失败:", error);
+    } finally {
+      creatingCandidateIdsRef.current.delete(candidateId);
+      setCreatingCandidateIds([...creatingCandidateIdsRef.current]);
+    }
+  };
 
   const queueIds = useMemo(
     () => (queue ?? []).map((item) => item.providerId),
@@ -275,6 +393,8 @@ export function SwitchModePanel({
     failoverOn,
     queue: queueIds,
     stackMembers,
+    stackDisabled: stackDisabledIds,
+    workbuddyAccountCandidates: visibleWorkbuddyCandidateProviders,
     serviceRunning,
     routingReason: (provider: Provider) =>
       getRoutingReason(app, provider, t) ?? "",
@@ -295,6 +415,11 @@ export function SwitchModePanel({
       queueMove: (provider: Provider, delta: -1 | 1) =>
         void queueMove(provider, delta),
       stackAdd: (provider: Provider) => {
+        const candidate = workbuddyCandidateById.get(provider.id);
+        if (candidate) {
+          void addWorkbuddyAccountCandidate(candidate);
+          return;
+        }
         setStackMember.mutate({
           appType: app,
           providerId: provider.id,
@@ -308,18 +433,30 @@ export function SwitchModePanel({
           enabled: false,
         });
       },
+      stackSetDisabled: (provider: Provider, disabled: boolean) => {
+        setStackMemberDisabled.mutate({
+          appType: app,
+          providerId: provider.id,
+          providerName: provider.name,
+          disabled,
+        });
+      },
       // 聚合生效时换默认当场生效（同切换供应商）；没生效时只记下选择，切换时的确认框预选它
       stackSetDefault: (provider: Provider) =>
-        active === "stack"
-          ? void onSwitch(provider)
-          : void rememberDefault(provider),
+        workbuddyCandidateById.has(provider.id)
+          ? void addWorkbuddyAccountCandidate(
+              workbuddyCandidateById.get(provider.id)!,
+            )
+          : active === "stack"
+            ? void onSwitch(provider)
+            : void rememberDefault(provider),
     },
   };
 
   // 页头始终显示实际生效的连接，不跟随正在浏览的模式页签。
   const routeTarget = failoverOn ? t("mode.status.byQueue") : nameOf(routeId);
   const otherMembers = (stack?.members ?? []).filter(
-    (member) => member.providerId !== routeId,
+    (member) => member.providerId !== routeId && !member.disabled,
   );
   const otherModels = otherMembers.reduce(
     (sum, member) => sum + member.modelIds.length,
@@ -676,6 +813,11 @@ export function SwitchModePanel({
             ? () => setStackSettingsOpen(true)
             : undefined
         }
+        onOpenStackAliases={
+          view === "stack" && (app === "claude" || app === "codex")
+            ? () => setStackAliasesOpen(true)
+            : undefined
+        }
         searchSlotRef={setSearchSlot}
       />
       <div
@@ -687,6 +829,13 @@ export function SwitchModePanel({
           <div role="status" className="mb-3 flex flex-col gap-2">
             {notices}
           </div>
+        )}
+        {view === "stack" && active === "stack" && stack?.endpoint && (
+          <StackEndpointCard
+            endpoint={stack.endpoint}
+            gateway={app === "claude-desktop"}
+            className="mb-3"
+          />
         )}
         <ProviderList
           {...listCallbacks}
@@ -708,11 +857,13 @@ export function SwitchModePanel({
         directId={directId}
         eligibleIds={eligibleIds}
         defaultPick={routeId ?? directId}
-        stackMembers={(stack?.members ?? []).map((member) => ({
-          id: member.providerId,
-          name: nameOf(member.providerId),
-          models: member.memberModels,
-        }))}
+        stackMembers={(stack?.members ?? [])
+          .filter((member) => !member.disabled)
+          .map((member) => ({
+            id: member.providerId,
+            name: nameOf(member.providerId),
+            models: member.memberModels,
+          }))}
         stackSubagent={
           app === "codex" && settings
             ? {
@@ -767,6 +918,14 @@ export function SwitchModePanel({
         <ClaudeStackSettingsSheet
           open={stackSettingsOpen}
           onOpenChange={setStackSettingsOpen}
+        />
+      )}
+
+      {(app === "claude" || app === "codex") && (
+        <StackAliasesSheet
+          open={stackAliasesOpen}
+          onOpenChange={setStackAliasesOpen}
+          app={app}
         />
       )}
 

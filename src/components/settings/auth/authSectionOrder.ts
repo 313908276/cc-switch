@@ -49,6 +49,18 @@ export const AUTH_SECTION_META: readonly AuthSectionMeta[] = [
     apps: ["claude", "codex"],
   },
   {
+    target: "workbuddy_cn_oauth",
+    name: "WorkBuddy 国内版",
+    iconName: "workbuddy",
+    apps: ["claude", "codex"],
+  },
+  {
+    target: "workbuddy_global_oauth",
+    name: "WorkBuddy AI",
+    iconName: "workbuddy",
+    apps: ["claude", "codex"],
+  },
+  {
     target: "kimi_oauth",
     name: "Kimi Code",
     iconName: "kimi",

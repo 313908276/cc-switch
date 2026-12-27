@@ -196,6 +196,7 @@ import {
   useCodexOauth,
   useXaiOauth,
   useRaccoonOauth,
+  useWorkBuddyOauth,
   useFormIssues,
   useModelIdIssues,
   useSoftSaveConfirm,
@@ -253,12 +254,16 @@ function getPresetProviderType(
   | "codex_oauth"
   | "xai_oauth"
   | "raccoon_oauth"
+  | "workbuddy_cn_oauth"
+  | "workbuddy_global_oauth"
   | undefined {
   if (!preset || !("providerType" in preset)) return undefined;
   return preset.providerType === "github_copilot" ||
     preset.providerType === "codex_oauth" ||
     preset.providerType === "xai_oauth" ||
-    preset.providerType === "raccoon_oauth"
+    preset.providerType === "raccoon_oauth" ||
+    preset.providerType === "workbuddy_cn_oauth" ||
+    preset.providerType === "workbuddy_global_oauth"
     ? preset.providerType
     : undefined;
 }
@@ -807,6 +812,16 @@ function ProviderFormFull({
     accounts: raccoonOauthAccounts,
   } = useRaccoonOauth();
 
+  const {
+    isAuthenticated: isWorkBuddyCnOauthAuthenticated,
+    accounts: workBuddyCnOauthAccounts,
+  } = useWorkBuddyOauth("cn");
+
+  const {
+    isAuthenticated: isWorkBuddyGlobalOauthAuthenticated,
+    accounts: workBuddyGlobalOauthAccounts,
+  } = useWorkBuddyOauth("global");
+
   // 选中的 GitHub 账号 ID（多账号支持）
   const [selectedGitHubAccountId, setSelectedGitHubAccountId] = useState<
     string | null
@@ -822,6 +837,14 @@ function ProviderFormFull({
   const [selectedRaccoonAccountId, setSelectedRaccoonAccountId] = useState<
     string | null
   >(() => resolveManagedAccountId(initialData?.meta, "raccoon_oauth"));
+  const [selectedWorkBuddyCnAccountId, setSelectedWorkBuddyCnAccountId] =
+    useState<string | null>(() =>
+      resolveManagedAccountId(initialData?.meta, "workbuddy_cn_oauth"),
+    );
+  const [selectedWorkBuddyGlobalAccountId, setSelectedWorkBuddyGlobalAccountId] =
+    useState<string | null>(() =>
+      resolveManagedAccountId(initialData?.meta, "workbuddy_global_oauth"),
+    );
   // Antigravity 第三方卡的网关选项（行的 `gateway` 对象：协议、模型 ID、CA 证书）
   const [agyGateway, setAgyGateway] = useState<AgyGatewayDraft>(() =>
     agyGatewayFromSettings(initialData?.settingsConfig),
@@ -1188,6 +1211,14 @@ function ProviderFormFull({
     (appId === "claude" || appId === "codex") &&
     (presetProviderType === "raccoon_oauth" ||
       initialProviderType === "raccoon_oauth");
+  const isWorkBuddyCnOauthProvider =
+    (appId === "claude" || appId === "codex") &&
+    (presetProviderType === "workbuddy_cn_oauth" ||
+      initialProviderType === "workbuddy_cn_oauth");
+  const isWorkBuddyGlobalOauthProvider =
+    (appId === "claude" || appId === "codex") &&
+    (presetProviderType === "workbuddy_global_oauth" ||
+      initialProviderType === "workbuddy_global_oauth");
   const wasCodexOfficialManagedOauthBound =
     appId === "codex" &&
     Boolean(resolveManagedAccountId(initialData?.meta, "codex_oauth"));
@@ -1968,6 +1999,17 @@ function ProviderFormFull({
       );
       return;
     }
+    if (
+      (isWorkBuddyCnOauthProvider && !isWorkBuddyCnOauthAuthenticated) ||
+      (isWorkBuddyGlobalOauthProvider && !isWorkBuddyGlobalOauthAuthenticated)
+    ) {
+      toast.error(
+        t("workbuddyOauth.loginRequired", {
+          defaultValue: "请先登录 WorkBuddy 账号",
+        }),
+      );
+      return;
+    }
 
     const selectedAccountExists = (
       accountId: string | null,
@@ -1997,6 +2039,18 @@ function ProviderFormFull({
     const selectedRaccoonAccountIsUsable = (accountId: string | null) =>
       accountId === null ||
       raccoonOauthAccounts.some(
+        (account) => account.id === accountId && !account.requires_reauth,
+      );
+    const selectedWorkBuddyCnAccountIsUsable = (accountId: string | null) =>
+      accountId === null ||
+      workBuddyCnOauthAccounts.some(
+        (account) => account.id === accountId && !account.requires_reauth,
+      );
+    const selectedWorkBuddyGlobalAccountIsUsable = (
+      accountId: string | null,
+    ) =>
+      accountId === null ||
+      workBuddyGlobalOauthAccounts.some(
         (account) => account.id === accountId && !account.requires_reauth,
       );
     if (
@@ -2043,6 +2097,19 @@ function ProviderFormFull({
       );
       return;
     }
+    if (
+      (isWorkBuddyCnOauthProvider &&
+        !selectedWorkBuddyCnAccountIsUsable(selectedWorkBuddyCnAccountId)) ||
+      (isWorkBuddyGlobalOauthProvider &&
+        !selectedWorkBuddyGlobalAccountIsUsable(selectedWorkBuddyGlobalAccountId))
+    ) {
+      toast.error(
+        t("managedAuth.selectedAccountNeedsReauth", {
+          defaultValue: "已绑定账号不存在或需要重新登录",
+        }),
+      );
+      return;
+    }
 
     // 存得下、但多半用不了的问题：问一句，由用户决定是否仍要保存
     const softIssues: string[] = missingTemplateLabels.map((label) =>
@@ -2066,7 +2133,12 @@ function ProviderFormFull({
     } else if (category !== "official" && category !== "cloud_provider") {
       // cloud_provider（如 Bedrock）通过模板变量处理认证，不查地址和 Key
       if (appId === "claude" && !isClaudeCodexOauthProvider) {
-        if (!isXaiOauthProvider && !isRaccoonOauthProvider)
+        if (
+          !isXaiOauthProvider &&
+          !isRaccoonOauthProvider &&
+          !isWorkBuddyCnOauthProvider &&
+          !isWorkBuddyGlobalOauthProvider
+        )
           askIfMissing(
             submitBaseUrl,
             isCopilotProviderAtSubmit ? undefined : submitApiKey,
@@ -2077,6 +2149,8 @@ function ProviderFormFull({
           !isCopilotProvider &&
           !isXaiOauthProvider &&
           !isRaccoonOauthProvider
+          && !isWorkBuddyCnOauthProvider
+          && !isWorkBuddyGlobalOauthProvider
         )
           askIfMissing(codexBaseUrl, codexApiKey);
       } else if (usesGeminiStyleForm(appId)) {
@@ -2345,6 +2419,10 @@ function ProviderFormFull({
           ? "xai_oauth"
           : isRaccoonOauthProvider
             ? "raccoon_oauth"
+            : isWorkBuddyCnOauthProvider
+              ? "workbuddy_cn_oauth"
+              : isWorkBuddyGlobalOauthProvider
+                ? "workbuddy_global_oauth"
             : undefined;
 
     // 动过列表才存；清空了存空列表（什么都不发布），和没配（跟着映射）区分开。
@@ -2396,6 +2474,18 @@ function ProviderFormFull({
                     authProvider: "raccoon_oauth",
                     accountId: selectedRaccoonAccountId ?? undefined,
                   }
+                : isWorkBuddyCnOauthProvider
+                  ? {
+                      source: "managed_account",
+                      authProvider: "workbuddy_cn_oauth",
+                      accountId: selectedWorkBuddyCnAccountId ?? undefined,
+                    }
+                  : isWorkBuddyGlobalOauthProvider
+                    ? {
+                        source: "managed_account",
+                        authProvider: "workbuddy_global_oauth",
+                        accountId: selectedWorkBuddyGlobalAccountId ?? undefined,
+                      }
                 : appId === "agy" &&
                     category === "official" &&
                     selectedAgyAccountId
@@ -2453,13 +2543,17 @@ function ProviderFormFull({
         : undefined,
       apiFormat:
         appId === "claude" && category !== "official"
-          ? isRaccoonOauthProvider
+          ? isRaccoonOauthProvider ||
+            isWorkBuddyCnOauthProvider ||
+            isWorkBuddyGlobalOauthProvider
             ? "openai_chat"
             : isXaiOauthProvider
               ? "openai_responses"
               : localApiFormat
           : appId === "codex" && category !== "official" && !isCopilotProvider
-            ? isRaccoonOauthProvider
+            ? isRaccoonOauthProvider ||
+              isWorkBuddyCnOauthProvider ||
+              isWorkBuddyGlobalOauthProvider
               ? "openai_chat"
               : isXaiOauthProvider
                 ? "openai_responses"
@@ -2505,6 +2599,8 @@ function ProviderFormFull({
         !isCopilotProvider &&
         !isXaiOauthProvider &&
         !isRaccoonOauthProvider &&
+        !isWorkBuddyCnOauthProvider &&
+        !isWorkBuddyGlobalOauthProvider &&
         localIsFullUrl
           ? true
           : undefined,
@@ -2982,12 +3078,28 @@ function ProviderFormFull({
               isRaccoonOauthAuthenticated={isRaccoonOauthAuthenticated}
               selectedRaccoonAccountId={selectedRaccoonAccountId}
               onRaccoonAccountSelect={setSelectedRaccoonAccountId}
+              isWorkBuddyCnOauthPreset={isWorkBuddyCnOauthProvider}
+              isWorkBuddyCnOauthAuthenticated={isWorkBuddyCnOauthAuthenticated}
+              selectedWorkBuddyCnAccountId={selectedWorkBuddyCnAccountId}
+              onWorkBuddyCnAccountSelect={setSelectedWorkBuddyCnAccountId}
+              isWorkBuddyGlobalOauthPreset={isWorkBuddyGlobalOauthProvider}
+              isWorkBuddyGlobalOauthAuthenticated={
+                isWorkBuddyGlobalOauthAuthenticated
+              }
+              selectedWorkBuddyGlobalAccountId={
+                selectedWorkBuddyGlobalAccountId
+              }
+              onWorkBuddyGlobalAccountSelect={
+                setSelectedWorkBuddyGlobalAccountId
+              }
               usesOAuth={
                 templatePreset?.requiresOAuth === true ||
                 isCopilotProvider ||
                 isClaudeCodexOauthProvider ||
                 isXaiOauthProvider ||
-                isRaccoonOauthProvider
+                isRaccoonOauthProvider ||
+                isWorkBuddyCnOauthProvider ||
+                isWorkBuddyGlobalOauthProvider
               }
               isCopilotAuthenticated={isCopilotAuthenticated}
               selectedGitHubAccountId={selectedGitHubAccountId}
@@ -3092,6 +3204,20 @@ function ProviderFormFull({
                 isRaccoonOauthAuthenticated={isRaccoonOauthAuthenticated}
                 selectedRaccoonAccountId={selectedRaccoonAccountId}
                 onRaccoonAccountSelect={setSelectedRaccoonAccountId}
+                isWorkBuddyCnOauthPreset={isWorkBuddyCnOauthProvider}
+                isWorkBuddyCnOauthAuthenticated={isWorkBuddyCnOauthAuthenticated}
+                selectedWorkBuddyCnAccountId={selectedWorkBuddyCnAccountId}
+                onWorkBuddyCnAccountSelect={setSelectedWorkBuddyCnAccountId}
+                isWorkBuddyGlobalOauthPreset={isWorkBuddyGlobalOauthProvider}
+                isWorkBuddyGlobalOauthAuthenticated={
+                  isWorkBuddyGlobalOauthAuthenticated
+                }
+                selectedWorkBuddyGlobalAccountId={
+                  selectedWorkBuddyGlobalAccountId
+                }
+                onWorkBuddyGlobalAccountSelect={
+                  setSelectedWorkBuddyGlobalAccountId
+                }
                 codexApiKey={codexApiKey}
                 onApiKeyChange={handleCodexApiKeyChange}
                 category={category}

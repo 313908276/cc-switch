@@ -56,6 +56,8 @@ pub mod transform_gemini;
 pub mod transform_native_responses;
 pub mod transform_responses;
 pub mod xai_oauth_auth;
+pub mod workbuddy_oauth_auth;
+pub mod workbuddy_protocol;
 
 use crate::app_config::AppType;
 

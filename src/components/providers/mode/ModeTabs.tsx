@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Layers, Plug, Route, Settings2, Shuffle } from "lucide-react";
+import { Layers, Plug, Route, Settings2, Shuffle, Tags } from "lucide-react";
 import type { AppMode } from "@/types/proxy";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -51,6 +51,8 @@ interface ModeTabsProps {
   onOpenRouteSettings?: () => void;
   /** 聚合页签上的「聚合设置」：Codex 的子代理和审批模型，Claude Code 的档位绑定 */
   onOpenStackSettings?: () => void;
+  /** 聚合页签上的「统一模型名」：把多个供应商的模型合并成一个对外的模型名并分流 */
+  onOpenStackAliases?: () => void;
   /** 供应商搜索框挂在状态行右侧（由列表通过 portal 渲染进来） */
   searchSlotRef?: (node: HTMLDivElement | null) => void;
 }
@@ -68,6 +70,7 @@ export function ModeTabs({
   failover,
   onOpenRouteSettings,
   onOpenStackSettings,
+  onOpenStackAliases,
   searchSlotRef,
 }: ModeTabsProps) {
   const { t } = useTranslation();
@@ -164,30 +167,47 @@ export function ModeTabs({
         </HoverTip>
       )}
       {onOpenRouteSettings && (
-        <HoverTip content={t("mode.routeSettings")}>
-          <Button
-            variant="quiet"
-            size="compact"
-            className="h-8 w-8 shrink-0 px-0"
-            aria-label={t("mode.routeSettings")}
-            onClick={onOpenRouteSettings}
-          >
-            <Settings2 className="h-4 w-4" strokeWidth={1.75} />
-          </Button>
-        </HoverTip>
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          className="shrink-0"
+          aria-label={t("mode.routeSettings")}
+          onClick={onOpenRouteSettings}
+        >
+          <Settings2 className="h-4 w-4" strokeWidth={1.75} />
+          {t("mode.routeSettings")}
+        </Button>
       )}
       {onOpenStackSettings && (
-        <HoverTip content={t("mode.stackSettings.title")}>
-          <Button
-            variant="quiet"
-            size="compact"
-            className="h-8 w-8 shrink-0 px-0"
-            aria-label={t("mode.stackSettings.title")}
-            onClick={onOpenStackSettings}
-          >
-            <Settings2 className="h-4 w-4" strokeWidth={1.75} />
-          </Button>
-        </HoverTip>
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          className="shrink-0"
+          aria-label={t("mode.stackSettings.title")}
+          onClick={onOpenStackSettings}
+        >
+          <Settings2 className="h-4 w-4" strokeWidth={1.75} />
+          {t("mode.stackSettings.title")}
+        </Button>
+      )}
+      {onOpenStackAliases && (
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          className="shrink-0"
+          aria-label={t("mode.stackAliases.title", {
+            defaultValue: "统一模型名",
+          })}
+          onClick={onOpenStackAliases}
+        >
+          <Tags className="h-4 w-4" strokeWidth={1.75} />
+          {t("mode.stackAliases.title", {
+            defaultValue: "统一模型名",
+          })}
+        </Button>
       )}
     </div>
   );

@@ -5070,6 +5070,110 @@ async fn official_accounts_cannot_be_stacked() {
 
 #[tokio::test]
 #[serial]
+async fn disabling_a_stack_member_hides_its_models_until_re_enabled() {
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+    let state = state_with(AppType::Claude, &stack_rows(), "a").await;
+    enter(&state, &AppType::Claude, true)
+        .await
+        .expect("enter stack");
+    set_member(&state, "kimi", true).await;
+    assert!(picker()
+        .unwrap_or_default()
+        .iter()
+        .any(|id| id.contains("kimi")));
+
+    set_stack_member_disabled(&state, &AppType::Claude, "kimi", true)
+        .await
+        .expect("disable kimi");
+    let members = stack_views(&state, &AppType::Claude).unwrap().members;
+    let kimi = members
+        .iter()
+        .find(|member| member.provider_id == "kimi")
+        .expect("disabled member stays listed");
+    assert!(kimi.disabled);
+    assert!(!picker()
+        .unwrap_or_default()
+        .iter()
+        .any(|id| id.contains("kimi")));
+
+    // 默认那家正在路由，不能停用。
+    let error = set_stack_member_disabled(&state, &AppType::Claude, "a", true)
+        .await
+        .expect_err("default cannot be disabled");
+    assert!(!error.partial);
+    assert!(error.message.contains("默认供应商不能停用"), "{error:?}");
+
+    set_stack_member_disabled(&state, &AppType::Claude, "kimi", false)
+        .await
+        .expect("enable kimi");
+    let members = stack_views(&state, &AppType::Claude).unwrap().members;
+    let kimi = members
+        .iter()
+        .find(|member| member.provider_id == "kimi")
+        .expect("member still listed");
+    assert!(!kimi.disabled);
+    assert!(picker()
+        .unwrap_or_default()
+        .iter()
+        .any(|id| id.contains("kimi")));
+    state.proxy_service.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn active_stack_view_exposes_the_client_endpoint_and_key() {
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+    let state = state_with(AppType::Claude, &stack_rows(), "a").await;
+    enter(&state, &AppType::Claude, true)
+        .await
+        .expect("enter stack");
+
+    let view = stack_view_with_clients(&state, &AppType::Claude)
+        .await
+        .expect("stack view");
+    assert!(view.active);
+    let endpoint = view.endpoint.expect("endpoint while active");
+    assert!(
+        endpoint.base_url.starts_with("http://127.0.0.1:"),
+        "{}",
+        endpoint.base_url
+    );
+    assert_eq!(endpoint.api_key, PROXY_TOKEN_PLACEHOLDER);
+    state.proxy_service.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn stack_endpoint_uses_each_apps_client_url_and_key() {
+    let _home = Home::new();
+    let db = Database::memory().expect("memory db");
+    let proxy = "http://127.0.0.1:15721";
+
+    let codex = stack_endpoint(&db, &AppType::Codex, proxy, "http://127.0.0.1:15721/v1")
+        .expect("codex endpoint");
+    assert_eq!(codex.base_url, "http://127.0.0.1:15721/v1");
+    assert_eq!(codex.api_key, PROXY_TOKEN_PLACEHOLDER);
+
+    let claude = stack_endpoint(&db, &AppType::Claude, proxy, "").expect("claude endpoint");
+    assert_eq!(claude.base_url, proxy);
+    assert_eq!(claude.api_key, PROXY_TOKEN_PLACEHOLDER);
+
+    let agy = stack_endpoint(&db, &AppType::Agy, proxy, "").expect("agy endpoint");
+    assert_eq!(agy.base_url, "http://127.0.0.1:15721/agy");
+
+    let token = claude_desktop_config::get_or_create_gateway_token(&db).expect("gateway token");
+    let desktop =
+        stack_endpoint(&db, &AppType::ClaudeDesktop, proxy, "").expect("desktop endpoint");
+    assert_eq!(desktop.base_url, "http://127.0.0.1:15721/claude-desktop");
+    assert_eq!(desktop.api_key, token);
+
+    assert!(stack_endpoint(&db, &AppType::Gemini, proxy, "").is_none());
+}
+
+#[tokio::test]
+#[serial]
 async fn a_failed_stack_change_says_whether_it_will_be_finished() {
     for (point, partial) in [
         ("pending", false),
@@ -6915,6 +7019,215 @@ async fn codex_official_route_lists_every_official_model_before_the_stacked_ones
     assert!(codex_doc().get("model_catalog_json").is_none());
     exit(&state, &AppType::Codex).await.expect("exit");
     assert_eq!(fs::read(codex_auth_path()).unwrap(), auth_bytes);
+}
+
+/// 统一模型名可以把 Codex 当前默认的官方账号模型和第三方成员放在一起轮流分流：官方账号
+/// 不在聚合名单里，但它是默认路由，模型以原生 slug 出现在目录里、请求透传客户端的官方登录。
+#[tokio::test]
+#[serial]
+async fn codex_official_route_can_be_a_unified_model_source() {
+    let _home = Home::new();
+    seed_codex("", Some(&chatgpt("ws", "alice")));
+    let _fake = fake_models(vec![official_list(&[])], CodexKeychainLogin::Missing, None);
+    let official = crate::database::CODEX_OFFICIAL_PROVIDER_ID;
+    let state = state_with(AppType::Codex, &codex_official_stack_rows(), official).await;
+    enter(&state, &AppType::Codex, true).await.expect("enter");
+    set_codex_member(&state, "deepseek", true).await;
+
+    // 候选里有官方默认账号的原生模型，也有第三方成员的模型。
+    let view = stack_aliases_view(&state, &AppType::Codex).unwrap();
+    let official_candidate = view
+        .candidates
+        .iter()
+        .find(|candidate| candidate.provider_id == official && candidate.model == "gpt-6-sol")
+        .expect("official model is a candidate");
+    assert_eq!(official_candidate.display_name, "gpt-6-sol");
+    assert!(view.candidates.iter().any(
+        |candidate| candidate.provider_id == "deepseek" && candidate.model == "deepseek-v4-pro"
+    ));
+    // 官方账号不能加入聚合成员，只能作为默认路由。
+    let error = set_stack_member(&state, &AppType::Codex, official, true)
+        .await
+        .expect_err("official cannot join the stack");
+    assert!(error.message.contains("官方账号"));
+
+    let name = "codex-astra-mix";
+    set_stack_model_aliases(
+        &state,
+        &AppType::Codex,
+        vec![ModelAlias {
+            name: name.to_string(),
+            members: vec![
+                ModelAliasMember {
+                    provider_id: official.to_string(),
+                    model: "gpt-6-sol".to_string(),
+                },
+                ModelAliasMember {
+                    provider_id: "deepseek".to_string(),
+                    model: "deepseek-v4-pro".to_string(),
+                },
+            ],
+        }],
+    )
+    .await
+    .expect("save alias");
+
+    // 目录里出现统一名；官方原生模型保留（默认模型依赖它），被收录的第三方模型隐藏。
+    let slugs = catalog_slugs();
+    let alias_id =
+        crate::mode::stack::encode(&AppType::Codex, crate::mode::stack::ALIAS_KEY, name, false);
+    assert!(slugs.contains(&alias_id), "{slugs:?}");
+    assert!(slugs.contains(&"gpt-6-sol".to_string()), "{slugs:?}");
+    assert!(
+        !slugs.contains(&"ccs-deepseek/deepseek-v4-pro".to_string()),
+        "{slugs:?}"
+    );
+
+    // 两次请求分别发给官方账号和第三方成员，上游模型名各用各的。
+    let mut hits = Vec::new();
+    for _ in 0..2 {
+        match crate::mode::stack::resolve(
+            &state.db,
+            &DeviceStore::for_device(),
+            &AppType::Codex,
+            &alias_id,
+        )
+        .unwrap()
+        {
+            crate::mode::stack::Resolved::Hit(target) => hits.push((
+                target.provider.id.clone(),
+                target.upstream_model.clone(),
+                target.original_model.clone(),
+            )),
+            other => panic!("expected a hit, got {other:?}"),
+        }
+    }
+    assert_ne!(hits[0].0, hits[1].0, "requests alternate between sources");
+    let mut pairs: Vec<(String, String)> = hits
+        .into_iter()
+        .map(|(provider, upstream, original)| {
+            assert_eq!(original, alias_id);
+            (provider, upstream)
+        })
+        .collect();
+    pairs.sort();
+    let mut expected = vec![
+        (official.to_string(), "gpt-6-sol".to_string()),
+        ("deepseek".to_string(), "deepseek-v4-pro".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(pairs, expected);
+
+    // 不在聚合名单里、也不是当前官方默认账号的供应商仍不能作为来源。
+    let error = set_stack_model_aliases(
+        &state,
+        &AppType::Codex,
+        vec![ModelAlias {
+            name: "bad-source".to_string(),
+            members: vec![ModelAliasMember {
+                provider_id: "zhipu".to_string(),
+                model: "gpt-zhipu".to_string(),
+            }],
+        }],
+    )
+    .await
+    .expect_err("non-member source is rejected");
+    assert!(error.message.contains("不在聚合名单"));
+}
+
+/// 聚合的统一模型名可以把「不是默认路由」的 ChatGPT 订阅号（绑定了 `codex_oauth` 托管账号
+/// 的官方卡）和第三方渠道混在一起轮流分流：候选、保存校验、目录和解析都要认它。
+#[tokio::test]
+#[serial]
+async fn codex_managed_official_card_outside_the_route_can_be_a_unified_model_source() {
+    let _home = Home::new();
+    seed_codex("", Some(&chatgpt("ws", "alice")));
+    let _fake = fake_models(vec![official_list(&[])], CodexKeychainLogin::Missing, None);
+    let official = crate::database::CODEX_OFFICIAL_PROVIDER_ID;
+    // ChatGPT 订阅号：绑定了托管账号的官方卡，和默认的 OpenAI Official 不是同一张卡。
+    let mut subscription = codex_official();
+    subscription.id = "codex-official-acct-0123456789abcdef".to_string();
+    subscription.name = "ChatGPT 订阅号".to_string();
+    subscription.meta = Some(crate::provider::ProviderMeta {
+        auth_binding: Some(crate::provider::AuthBinding {
+            source: crate::provider::AuthBindingSource::ManagedAccount,
+            auth_provider: Some("codex_oauth".to_string()),
+            account_id: Some("acct-alice".to_string()),
+        }),
+        ..Default::default()
+    });
+    let mut rows = codex_official_stack_rows();
+    rows.push(subscription.clone());
+    let state = state_with(AppType::Codex, &rows, official).await;
+    enter(&state, &AppType::Codex, true).await.expect("enter");
+    set_codex_member(&state, "deepseek", true).await;
+
+    // 换默认到第三方：官方卡不再是默认路由，目录里没有官方原生行；官方列表在上次切换时
+    // 已缓存，候选仍要能列出「ChatGPT 订阅号」的模型。
+    enter_with_route(&state, &AppType::Codex, true, Some("deepseek"))
+        .await
+        .expect("third-party route");
+    assert!(!catalog_slugs().contains(&"gpt-6-sol".to_string()));
+
+    let view = stack_aliases_view(&state, &AppType::Codex).unwrap();
+    assert!(
+        view.candidates.iter().any(|candidate| {
+            candidate.provider_id == subscription.id && candidate.model == "gpt-6-sol"
+        }),
+        "{:?}",
+        view.candidates
+    );
+    assert!(view.candidates.iter().any(
+        |candidate| candidate.provider_id == "deepseek" && candidate.model == "deepseek-v4-pro"
+    ));
+
+    let name = "gpt-mix";
+    let alias_id =
+        crate::mode::stack::encode(&AppType::Codex, crate::mode::stack::ALIAS_KEY, name, false);
+    set_stack_model_aliases(
+        &state,
+        &AppType::Codex,
+        vec![ModelAlias {
+            name: name.to_string(),
+            members: vec![
+                ModelAliasMember {
+                    provider_id: subscription.id.clone(),
+                    model: "gpt-6-sol".to_string(),
+                },
+                ModelAliasMember {
+                    provider_id: "deepseek".to_string(),
+                    model: "deepseek-v4-pro".to_string(),
+                },
+            ],
+        }],
+    )
+    .await
+    .expect("save alias with the subscription card as a source");
+    assert!(catalog_slugs().contains(&alias_id), "{:?}", catalog_slugs());
+
+    let mut hits = Vec::new();
+    for _ in 0..2 {
+        match crate::mode::stack::resolve(
+            &state.db,
+            &DeviceStore::for_device(),
+            &AppType::Codex,
+            &alias_id,
+        )
+        .unwrap()
+        {
+            crate::mode::stack::Resolved::Hit(target) => {
+                hits.push((target.provider.id.clone(), target.upstream_model.clone()))
+            }
+            other => panic!("expected a hit, got {other:?}"),
+        }
+    }
+    hits.sort();
+    let mut expected = vec![
+        (subscription.id.clone(), "gpt-6-sol".to_string()),
+        ("deepseek".to_string(), "deepseek-v4-pro".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(hits, expected);
 }
 
 /// #8014：本机 Codex 太旧时服务端只回隐藏条目。照写的话官方模型在选择器里一个都

@@ -4749,6 +4749,16 @@
     "active": "生效中",
     "activeTitle": "{{mode}}生效中",
     "noProvider": "未選擇",
+    "endpoint": {
+      "title": "接入位址與密鑰",
+      "baseUrl": "位址",
+      "apiKey": "Key",
+      "copy": "複製{{label}}",
+      "copied": "已複製{{label}}",
+      "copyFailed": "複製失敗：{{error}}",
+      "hint": "聚合請求經本機路由轉發；Key 不校驗，任意非空值均可",
+      "gatewayHint": "Claude Desktop 使用閘道令牌，必須與此一致"
+    },
     "failover": "故障轉移",
     "routeSettings": "路由設定",
     "routeSettingsTitle": "路由設定",

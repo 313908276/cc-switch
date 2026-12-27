@@ -43,6 +43,7 @@ impl UpstreamStreamMode {
             || provider.is_xai_oauth()
             || provider.is_github_copilot()
             || provider.is_raccoon_oauth()
+            || provider.is_workbuddy_oauth()
             || super::providers::is_codex_official_provider(provider)
         {
             return None;

@@ -30,6 +30,12 @@ impl ForwardBody {
         self.first.as_ref().expect("initial body has not been sent")
     }
 
+    /// The wire bytes read by the handler before JSON parsing. Providers with a
+    /// lexeme-preserving body pipeline (WorkBuddy) read these directly.
+    pub(super) fn raw_bytes(&self) -> &Bytes {
+        &self.bytes
+    }
+
     pub(super) fn replay(&self) -> Result<Value, ProxyError> {
         #[cfg(test)]
         self.replay_count

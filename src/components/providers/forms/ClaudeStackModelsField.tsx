@@ -96,7 +96,8 @@ interface ClaudeStackModelsFieldProps {
   onRowsChange: (rows: ClaudeStackModelRow[]) => void;
   /** 从上游取到的模型：批量勾选和每行的下拉都用它。 */
   fetchedModels: FetchedModel[];
-  onFetchModels: () => void;
+  /** 不传时不显示「获取模型列表」按钮（上游不支持探测的预设）。 */
+  onFetchModels?: () => void;
   isFetchingModels: boolean;
   /** 供应商地址：选择弹窗按它查各模型的窗口等参数。 */
   baseUrl?: string;
@@ -155,16 +156,18 @@ export function ClaudeStackModelsField({
             </HelpTip>
           </div>
           <div className="flex gap-2">
-            <FetchedModelPicker
-              models={fetchedModels}
-              configuredModelIds={rows.map((row) =>
-                stripClaudeOneMMarker(row.model).trim(),
-              )}
-              onApply={applyFetchedModels}
-              onFetch={onFetchModels}
-              isFetching={isFetchingModels}
-              metadataSource={{ baseUrl }}
-            />
+            {onFetchModels && (
+              <FetchedModelPicker
+                models={fetchedModels}
+                configuredModelIds={rows.map((row) =>
+                  stripClaudeOneMMarker(row.model).trim(),
+                )}
+                onApply={applyFetchedModels}
+                onFetch={onFetchModels}
+                isFetching={isFetchingModels}
+                metadataSource={{ baseUrl }}
+              />
+            )}
             <Button
               type="button"
               variant="outline"

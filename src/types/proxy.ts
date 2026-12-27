@@ -67,6 +67,8 @@ export interface StartupAttachFailure {
 /** Stack 模型：名单里的一家和它发布给客户端的模型 id。 */
 export interface ProxyStackMember {
   providerId: string;
+  /** 已停用：仍在名单里，但不发布模型、不参与请求分流。 */
+  disabled: boolean;
   modelIds: string[];
   /** 这家是默认那家（代理路由）：模型走默认路由，`modelIds` 等默认换到别家后才发布。 */
   route: boolean;
@@ -130,11 +132,49 @@ export interface ProxyStackSubagentModel {
   defaultEffort?: string;
 }
 
+/** 聚合模式统一模型名的一个来源模型（某个聚合成员的某个上游模型）。 */
+export interface StackAliasCandidate {
+  providerId: string;
+  providerName: string;
+  providerKey: string;
+  /** 发往该供应商的上游模型名（不带 ccs- 前缀）。 */
+  model: string;
+  /** 模型自己的显示名（没有单独配置时等于模型名）。 */
+  displayName: string;
+}
+
+export interface StackAliasMember {
+  providerId: string;
+  model: string;
+}
+
+/** 统一模型名：对外只发布一个名字，请求按成员轮流分流。 */
+export interface StackModelAlias {
+  name: string;
+  members: StackAliasMember[];
+}
+
+/** 统一模型名面板的数据：当前保存的别名 + 聚合名单里所有可选的来源模型。 */
+export interface StackAliasesView {
+  aliases: StackModelAlias[];
+  candidates: StackAliasCandidate[];
+}
+
+/** 聚合生效时客户端实际接入的地址和密钥（聚合页展示用）。 */
+export interface StackEndpoint {
+  /** 按应用带各自前缀的接口地址（Codex 带 `/v1`，Antigravity 带 `/agy`，Claude Desktop 带 `/claude-desktop`）。 */
+  baseUrl: string;
+  /** 写进客户端配置的 Key：本地路由占位符 `PROXY_MANAGED`，或 Claude Desktop 的网关令牌。 */
+  apiKey: string;
+}
+
 /** Stack 模式的状态、名单和提示。 */
 export interface ProxyStack {
   /** 在 Stack 模式（代理模式且 Stack 模式开着）。 */
   active: boolean;
   members: ProxyStackMember[];
+  /** 聚合生效时客户端接入的地址和密钥；未生效时不返回。 */
+  endpoint?: StackEndpoint;
   notice?: ProxyStackNotice;
   noticeReasons?: ProxyStackNoticeReason[];
   staleClients?: CodexStaleClients;

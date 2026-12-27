@@ -41,6 +41,20 @@ vi.mock("@/components/providers/forms/RaccoonOAuthSection", () => ({
     <div data-testid="raccoon" data-help-side={helpSide} />
   ),
 }));
+vi.mock("@/components/providers/forms/WorkBuddyOAuthSection", () => ({
+  WorkBuddyOAuthSection: ({
+    helpSide,
+    region,
+  }: {
+    helpSide?: string;
+    region?: "cn" | "global";
+  }) => (
+    <div
+      data-testid={region === "global" ? "workbuddy-global" : "workbuddy-cn"}
+      data-help-side={helpSide}
+    />
+  ),
+}));
 vi.mock("@/components/providers/forms/AgyOAuthSection", () => ({
   AgyOAuthSection: ({ helpSide }: { helpSide?: string }) => (
     <div data-testid="agy" data-help-side={helpSide} />
@@ -186,7 +200,7 @@ describe("AuthCenterPanel scroll target", () => {
 });
 
 const CARD_TEST_ID =
-  /^(claude|copilot|codex|xai|raccoon|kimi|dsh|agy|workbuddy|codebuddy|qoder)$/;
+  /^(claude|copilot|codex|xai|raccoon|workbuddy-cn|workbuddy-global|kimi|dsh|agy|workbuddy|codebuddy|qoder)$/;
 
 const renderedCards = () => screen.queryAllByTestId(CARD_TEST_ID);
 
@@ -218,6 +232,8 @@ describe("AuthCenterPanel card order and visibility", () => {
       "codex",
       "xai",
       "raccoon",
+      "workbuddy-cn",
+      "workbuddy-global",
       "kimi",
       "dsh",
       "agy",
@@ -247,6 +263,8 @@ describe("AuthCenterPanel card order and visibility", () => {
       "codex",
       "xai",
       "raccoon",
+      "workbuddy-cn",
+      "workbuddy-global",
       "kimi",
       "dsh",
       "codebuddy",
@@ -322,6 +340,8 @@ describe("AuthCenterPanel card order and visibility", () => {
       ["codex", "bottom"],
       ["xai", "bottom"],
       ["raccoon", "bottom"],
+      ["workbuddy-cn", "bottom"],
+      ["workbuddy-global", "bottom"],
       ["kimi", "bottom"],
       ["dsh", "bottom"],
       ["agy", "bottom"],
@@ -371,7 +391,9 @@ describe("AuthCenterPanel card order and visibility", () => {
       ["copilot", "bottom"],
       ["xai", "bottom"],
       ["codex", "bottom"],
-      ["raccoon", "top"],
+      ["raccoon", "bottom"],
+      ["workbuddy-cn", "bottom"],
+      ["workbuddy-global", "top"],
     ]);
 
     // 只剩一张卡片（即使是原本垫底的 WorkBuddy）时贴近顶部，向下弹
@@ -425,7 +447,15 @@ describe("AuthCenterPanel card order and visibility", () => {
       hiddenAuthSections: ["github_copilot"],
     };
     render(<AuthCenterPanel />);
-    expect(cardOrder()).toEqual(["claude", "codex", "xai", "raccoon", "agy"]);
+    expect(cardOrder()).toEqual([
+      "claude",
+      "codex",
+      "xai",
+      "raccoon",
+      "workbuddy-cn",
+      "workbuddy-global",
+      "agy",
+    ]);
   });
 
   it("orders cards by authSectionOrder and appends unlisted sections in default order", () => {
@@ -446,6 +476,8 @@ describe("AuthCenterPanel card order and visibility", () => {
       "copilot",
       "xai",
       "raccoon",
+      "workbuddy-cn",
+      "workbuddy-global",
     ]);
   });
 
@@ -467,6 +499,8 @@ describe("AuthCenterPanel card order and visibility", () => {
         "codex_oauth",
         "xai_oauth",
         "raccoon_oauth",
+        "workbuddy_cn_oauth",
+        "workbuddy_global_oauth",
       ],
     };
     render(<AuthCenterPanel />);

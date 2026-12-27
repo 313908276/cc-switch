@@ -12,6 +12,8 @@ export type ManagedAuthProvider =
   | "workbuddy_account"
   | "codebuddy_oauth"
   | "raccoon_oauth"
+  | "workbuddy_cn_oauth"
+  | "workbuddy_global_oauth"
   | "claude_official";
 
 export type CodexLoginMethod = "browser" | "device_code";
@@ -374,6 +376,37 @@ export interface RaccoonQuotaSnapshot {
   requiresReauth: boolean;
   error: string | null;
   queriedAt: number;
+}
+
+export interface WorkbuddyQuotaSnapshot {
+  success: boolean;
+  availableCredits: number | null;
+  totalCredits: number | null;
+  requiresReauth: boolean;
+  error: string | null;
+  queriedAt: number;
+}
+
+export type WorkbuddyDailyRewardStatus =
+  | "claimed"
+  | "already"
+  | "pending"
+  | "unavailable";
+
+export interface WorkbuddyDailyRewardResult {
+  status: WorkbuddyDailyRewardStatus;
+  points: number;
+  message: string;
+}
+
+export async function workbuddyOauthClaimDailyReward(
+  region: "cn" | "global",
+  accountId: string,
+): Promise<WorkbuddyDailyRewardResult> {
+  return invoke<WorkbuddyDailyRewardResult>(
+    "workbuddy_oauth_claim_daily_reward",
+    { region, accountId },
+  );
 }
 
 export interface RaccoonGrantResult {

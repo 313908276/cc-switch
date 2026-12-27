@@ -49,6 +49,9 @@ import { CodexOAuthSection } from "./CodexOAuthSection";
 import { XaiOAuthSection } from "./XaiOAuthSection";
 import { RaccoonOAuthSection } from "./RaccoonOAuthSection";
 import {
+  WorkBuddyOAuthSection,
+} from "./WorkBuddyOAuthSection";
+import {
   copilotGetModels,
   copilotGetModelsForAccount,
 } from "@/lib/api/copilot";
@@ -61,6 +64,7 @@ import {
   fetchCodexOauthModels,
   fetchXaiOauthModels,
   fetchRaccoonOauthModels,
+  fetchWorkbuddyOauthModels,
   claudeModelFetchApiFormat,
   fetchModelsForConfig,
   modelFetchRequestHeaders,
@@ -145,6 +149,14 @@ interface ClaudeFormFieldsProps {
   isRaccoonOauthAuthenticated?: boolean;
   selectedRaccoonAccountId?: string | null;
   onRaccoonAccountSelect?: (accountId: string | null) => void;
+  isWorkBuddyCnOauthPreset?: boolean;
+  isWorkBuddyCnOauthAuthenticated?: boolean;
+  selectedWorkBuddyCnAccountId?: string | null;
+  onWorkBuddyCnAccountSelect?: (accountId: string | null) => void;
+  isWorkBuddyGlobalOauthPreset?: boolean;
+  isWorkBuddyGlobalOauthAuthenticated?: boolean;
+  selectedWorkBuddyGlobalAccountId?: string | null;
+  onWorkBuddyGlobalAccountSelect?: (accountId: string | null) => void;
 
   // Template Values
   templateValueEntries: Array<[string, TemplateValueConfig]>;
@@ -265,6 +277,14 @@ export function ClaudeFormFields({
   isRaccoonOauthAuthenticated,
   selectedRaccoonAccountId,
   onRaccoonAccountSelect,
+  isWorkBuddyCnOauthPreset,
+  isWorkBuddyCnOauthAuthenticated,
+  selectedWorkBuddyCnAccountId,
+  onWorkBuddyCnAccountSelect,
+  isWorkBuddyGlobalOauthPreset,
+  isWorkBuddyGlobalOauthAuthenticated,
+  selectedWorkBuddyGlobalAccountId,
+  onWorkBuddyGlobalAccountSelect,
   templateValueEntries,
   templateValues,
   templatePresetName,
@@ -318,6 +338,13 @@ export function ClaudeFormFields({
   actionsRef,
 }: ClaudeFormFieldsProps) {
   const { t } = useTranslation();
+  const isWorkBuddyOauthPreset = Boolean(
+    isWorkBuddyCnOauthPreset || isWorkBuddyGlobalOauthPreset,
+  );
+  const isWorkBuddyOauthAuthenticated = Boolean(
+    (isWorkBuddyCnOauthPreset && isWorkBuddyCnOauthAuthenticated) ||
+      (isWorkBuddyGlobalOauthPreset && isWorkBuddyGlobalOauthAuthenticated),
+  );
   const hasRequestOverrides = Boolean(
     localProxyHeadersOverride.trim() ||
       localProxyBodyOverride.trim() ||
@@ -332,6 +359,7 @@ export function ClaudeFormFields({
     subagentModel ||
     (!isXaiOauthPreset &&
       !isRaccoonOauthPreset &&
+      !isWorkBuddyOauthPreset &&
       !isCodexOauthPreset &&
       apiFormat !== "anthropic") ||
     reasoningEffort !== "auto" ||
@@ -343,17 +371,24 @@ export function ClaudeFormFields({
     hasRequestOverrides
   );
   const [advancedExpanded, setAdvancedExpanded] = useState(
-    isXaiOauthPreset || isRaccoonOauthPreset ? false : hasAnyAdvancedValue,
+    isXaiOauthPreset || isRaccoonOauthPreset || isWorkBuddyOauthPreset
+      ? false
+      : hasAnyAdvancedValue,
   );
 
   // 预设填充高级值后自动展开（仅从折叠→展开，不会自动折叠）
   useEffect(() => {
-    if (isXaiOauthPreset || isRaccoonOauthPreset) {
+    if (isXaiOauthPreset || isRaccoonOauthPreset || isWorkBuddyOauthPreset) {
       setAdvancedExpanded(false);
     } else if (hasAnyAdvancedValue) {
       setAdvancedExpanded(true);
     }
-  }, [hasAnyAdvancedValue, isXaiOauthPreset, isRaccoonOauthPreset]);
+  }, [
+    hasAnyAdvancedValue,
+    isXaiOauthPreset,
+    isRaccoonOauthPreset,
+    isWorkBuddyOauthPreset,
+  ]);
 
   // Stack 布局的高级区只有完整 URL、User-Agent 和请求覆盖，开了或填了才展开。
   const [stackAdvancedExpanded, setStackAdvancedExpanded] = useState(
@@ -396,6 +431,12 @@ export function ClaudeFormFields({
   const [raccoonOauthModelsLoading, setRaccoonOauthModelsLoading] =
     useState(false);
   const raccoonOauthModelsRequestRef = useRef(0);
+  const [workbuddyOauthModels, setWorkbuddyOauthModels] = useState<
+    FetchedModel[]
+  >([]);
+  const [workbuddyOauthModelsLoading, setWorkbuddyOauthModelsLoading] =
+    useState(false);
+  const workbuddyOauthModelsRequestRef = useRef(0);
   const fallbackUsesOneM = hasClaudeOneMMarker(claudeModel);
 
   // 通用模型获取（非 Copilot 供应商）
@@ -460,6 +501,47 @@ export function ClaudeFormFields({
     apiFormat,
     apiKeyField,
     localProxyHeadersOverride,
+    showModelFetchResult,
+    t,
+  ]);
+
+  const handleFetchWorkBuddyModels = useCallback(() => {
+    if (!isWorkBuddyOauthAuthenticated) {
+      toast.error(
+        t("workbuddyOauth.loginRequired", {
+          defaultValue: "请先登录 WorkBuddy 账号",
+        }),
+      );
+      return;
+    }
+    const region: "cn" | "global" = isWorkBuddyCnOauthPreset ? "cn" : "global";
+    const accountId = isWorkBuddyCnOauthPreset
+      ? selectedWorkBuddyCnAccountId
+      : selectedWorkBuddyGlobalAccountId;
+    const requestId = workbuddyOauthModelsRequestRef.current + 1;
+    workbuddyOauthModelsRequestRef.current = requestId;
+    setWorkbuddyOauthModelsLoading(true);
+    fetchWorkbuddyOauthModels(region, accountId ?? null)
+      .then((models) => {
+        if (workbuddyOauthModelsRequestRef.current !== requestId) return;
+        setWorkbuddyOauthModels(models);
+        showModelFetchResult(models.length);
+      })
+      .catch((err) => {
+        if (workbuddyOauthModelsRequestRef.current !== requestId) return;
+        console.warn("[WorkBuddyOAuth] Failed to fetch models:", err);
+        showFetchModelsError(err, t);
+      })
+      .finally(() => {
+        if (workbuddyOauthModelsRequestRef.current === requestId) {
+          setWorkbuddyOauthModelsLoading(false);
+        }
+      });
+  }, [
+    isWorkBuddyOauthAuthenticated,
+    isWorkBuddyCnOauthPreset,
+    selectedWorkBuddyCnAccountId,
+    selectedWorkBuddyGlobalAccountId,
     showModelFetchResult,
     t,
   ]);
@@ -650,6 +732,18 @@ export function ClaudeFormFields({
     selectedRaccoonAccountId,
   ]);
 
+  useEffect(() => {
+    workbuddyOauthModelsRequestRef.current += 1;
+    setWorkbuddyOauthModels(keepEmpty);
+    setWorkbuddyOauthModelsLoading(false);
+  }, [
+    isWorkBuddyOauthPreset,
+    isWorkBuddyCnOauthPreset,
+    isWorkBuddyOauthAuthenticated,
+    selectedWorkBuddyCnAccountId,
+    selectedWorkBuddyGlobalAccountId,
+  ]);
+
   const modelFetchLoading = isCopilotPreset
     ? modelsLoading
     : isCodexOauthPreset
@@ -658,6 +752,8 @@ export function ClaudeFormFields({
         ? xaiOauthModelsLoading
         : isRaccoonOauthPreset
           ? raccoonOauthModelsLoading
+          : isWorkBuddyOauthPreset
+            ? workbuddyOauthModelsLoading
           : isFetchingModels;
   const handleModelFetchClick = isCopilotPreset
     ? handleFetchCopilotModels
@@ -667,6 +763,8 @@ export function ClaudeFormFields({
         ? handleFetchXaiOauthModels
         : isRaccoonOauthPreset
           ? handleFetchRaccoonOauthModels
+          : isWorkBuddyOauthPreset
+            ? handleFetchWorkBuddyModels
           : handleFetchModels;
 
   // The response carries account-wide Auto separately from picker-visible model metadata.
@@ -726,6 +824,19 @@ export function ClaudeFormFields({
           placeholder={placeholder}
           fetchedModels={raccoonOauthModels}
           isLoading={raccoonOauthModelsLoading}
+        />
+      );
+    }
+
+    if (isWorkBuddyOauthPreset) {
+      return (
+        <ModelInputWithFetch
+          id={id}
+          value={value}
+          onChange={updateValue}
+          placeholder={placeholder}
+          fetchedModels={workbuddyOauthModels}
+          isLoading={workbuddyOauthModelsLoading}
         />
       );
     }
@@ -938,6 +1049,30 @@ export function ClaudeFormFields({
           }
         />
       )}
+      {isWorkBuddyCnOauthPreset && (
+        <WorkBuddyOAuthSection
+          region="cn"
+          selectedAccountId={selectedWorkBuddyCnAccountId}
+          onAccountSelect={onWorkBuddyCnAccountSelect}
+          onManageAccounts={
+            onManageAuthAccounts
+              ? () => onManageAuthAccounts("workbuddy_cn_oauth")
+              : undefined
+          }
+        />
+      )}
+      {isWorkBuddyGlobalOauthPreset && (
+        <WorkBuddyOAuthSection
+          region="global"
+          selectedAccountId={selectedWorkBuddyGlobalAccountId}
+          onAccountSelect={onWorkBuddyGlobalAccountSelect}
+          onManageAccounts={
+            onManageAuthAccounts
+              ? () => onManageAuthAccounts("workbuddy_global_oauth")
+              : undefined
+          }
+        />
+      )}
     </>
   );
 
@@ -1017,7 +1152,8 @@ export function ClaudeFormFields({
       {shouldShowSpeedTest &&
         !isCodexOauthPreset &&
         !isXaiOauthPreset &&
-        !isRaccoonOauthPreset && (
+        !isRaccoonOauthPreset &&
+        !isWorkBuddyOauthPreset && (
           <EndpointField
             id="baseUrl"
             label={t("providerForm.apiEndpoint")}
@@ -1071,6 +1207,7 @@ export function ClaudeFormFields({
       {category !== "cloud_provider" &&
         !isXaiOauthPreset &&
         !isRaccoonOauthPreset &&
+        !isWorkBuddyOauthPreset &&
         !isCodexOauthPreset && (
           <div className="space-y-2">
             <div className="flex items-center gap-0.5">
@@ -1123,6 +1260,7 @@ export function ClaudeFormFields({
       {category !== "cloud_provider" &&
         !isXaiOauthPreset &&
         !isRaccoonOauthPreset &&
+        !isWorkBuddyOauthPreset &&
         !isCodexOauthPreset &&
         !isCopilotPreset &&
         (apiFormat === "openai_chat" || apiFormat === "openai_responses") && (
@@ -1188,7 +1326,8 @@ export function ClaudeFormFields({
     showEndpointTools &&
     !isCodexOauthPreset &&
     !isXaiOauthPreset &&
-    !isRaccoonOauthPreset && (
+    !isRaccoonOauthPreset &&
+    !isWorkBuddyOauthPreset && (
       <FullUrlToggle
         checked={isFullUrl}
         onCheckedChange={onFullUrlChange}
@@ -1258,6 +1397,8 @@ export function ClaudeFormFields({
           ? xaiOauthModels
           : isRaccoonOauthPreset
             ? raccoonOauthModels
+            : isWorkBuddyOauthPreset
+              ? workbuddyOauthModels
             : fetchedModels;
     // 认证字段只对 Anthropic 格式、自己填 Key 的供应商有意义，放在 Key 旁边。
     const showAuthField =
@@ -1266,6 +1407,7 @@ export function ClaudeFormFields({
       !isCodexOauthPreset &&
       !isXaiOauthPreset &&
       !isRaccoonOauthPreset &&
+      !isWorkBuddyOauthPreset &&
       apiFormat === "anthropic";
 
     return (
@@ -1366,6 +1508,7 @@ export function ClaudeFormFields({
             {!isCodexOauthPreset &&
               !isXaiOauthPreset &&
               !isRaccoonOauthPreset &&
+              !isWorkBuddyOauthPreset &&
               (apiFormat === "anthropic" || isCopilotPreset) &&
               authFieldSelect}
 

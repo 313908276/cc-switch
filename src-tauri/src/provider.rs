@@ -139,6 +139,18 @@ impl Provider {
         ProviderKind::declared(self) == Some(ProviderKind::RaccoonOAuth)
     }
 
+    pub fn is_workbuddy_cn_oauth(&self) -> bool {
+        ProviderKind::declared(self) == Some(ProviderKind::WorkbuddyCnOAuth)
+    }
+
+    pub fn is_workbuddy_global_oauth(&self) -> bool {
+        ProviderKind::declared(self) == Some(ProviderKind::WorkbuddyGlobalOAuth)
+    }
+
+    pub fn is_workbuddy_oauth(&self) -> bool {
+        self.is_workbuddy_cn_oauth() || self.is_workbuddy_global_oauth()
+    }
+
     pub fn is_github_copilot(&self) -> bool {
         ProviderKind::of(self) == Some(ProviderKind::GitHubCopilot)
     }
@@ -148,6 +160,7 @@ impl Provider {
             || self.is_codex_oauth()
             || self.is_xai_oauth()
             || self.is_raccoon_oauth()
+            || self.is_workbuddy_oauth()
             || self.claude_base_url_contains("chatgpt.com/backend-api/codex")
     }
 
@@ -158,7 +171,10 @@ impl Provider {
     /// in auth.json IS its credential, so the `requires_openai_auth = true`
     /// fallback is its correct shape, never a legacy leftover.
     pub fn uses_proxy_injected_oauth(&self) -> bool {
-        self.is_xai_oauth() || self.is_github_copilot() || self.is_raccoon_oauth()
+        self.is_xai_oauth()
+            || self.is_github_copilot()
+            || self.is_raccoon_oauth()
+            || self.is_workbuddy_oauth()
     }
 
     /// Whether the provider form's "auth field" was explicitly set to

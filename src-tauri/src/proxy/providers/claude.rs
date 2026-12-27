@@ -38,6 +38,10 @@ const REASONING_VENDOR_HINTS: &[&str] = &["deepseek", "mimo", "xiaomimimo"];
 /// 供 handler/forwarder 外部使用的公开函数。
 /// 优先级：meta.apiFormat > settings_config.api_format > openrouter_compat_mode > 默认 "anthropic"
 pub fn get_claude_api_format(provider: &Provider) -> &'static str {
+    // WorkBuddy is a Chat Completions-only managed upstream in both regions.
+    if provider.is_workbuddy_oauth() {
+        return "openai_chat";
+    }
     // 小浣熊托管 OAuth 固定走 OpenAI Chat Completions 上游，由本地代理做 Anthropic ↔ Chat 转换。
     if provider.is_raccoon_oauth() {
         return "openai_chat";
@@ -807,6 +811,16 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn extract_base_url(&self, provider: &Provider) -> Result<String, ProxyError> {
+        if provider.is_workbuddy_cn_oauth() {
+            return Ok(super::workbuddy_oauth_auth::WorkbuddyEndpoints::for_region(
+                super::workbuddy_oauth_auth::WorkbuddyRegion::Cn,
+            ).chat_base);
+        }
+        if provider.is_workbuddy_global_oauth() {
+            return Ok(super::workbuddy_oauth_auth::WorkbuddyEndpoints::for_region(
+                super::workbuddy_oauth_auth::WorkbuddyRegion::Global,
+            ).chat_base);
+        }
         // 小浣熊 OAuth：强制官方 LLM 网关，避免托管 JWT 被改写地址泄露
         if provider.is_raccoon_oauth() {
             return Ok(super::raccoon_oauth_auth::RACCOON_LLM_BASE.to_string());
@@ -861,6 +875,18 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn extract_auth(&self, provider: &Provider) -> Option<AuthInfo> {
+        if provider.is_workbuddy_cn_oauth() {
+            return Some(AuthInfo::new(
+                "workbuddy_placeholder".to_string(),
+                AuthStrategy::WorkbuddyCnOAuth,
+            ));
+        }
+        if provider.is_workbuddy_global_oauth() {
+            return Some(AuthInfo::new(
+                "workbuddy_placeholder".to_string(),
+                AuthStrategy::WorkbuddyGlobalOAuth,
+            ));
+        }
         if provider.is_raccoon_oauth() {
             return Some(AuthInfo::new(
                 "raccoon_oauth_placeholder".to_string(),
@@ -953,6 +979,23 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn build_url(&self, base_url: &str, endpoint: &str) -> String {
+        // WorkBuddy only exposes the fixed plugin chat endpoint; ignore endpoint rewriting.
+        if base_url == super::workbuddy_oauth_auth::WorkbuddyEndpoints::for_region(
+            super::workbuddy_oauth_auth::WorkbuddyRegion::Cn,
+        ).chat_base
+            || base_url == super::workbuddy_oauth_auth::WorkbuddyEndpoints::for_region(
+                super::workbuddy_oauth_auth::WorkbuddyRegion::Global,
+            ).chat_base
+        {
+            let _ = endpoint;
+            return super::workbuddy_protocol::chat_completions_url(
+                if base_url.contains("workbuddy.cn") {
+                    super::workbuddy_oauth_auth::WorkbuddyRegion::Cn
+                } else {
+                    super::workbuddy_oauth_auth::WorkbuddyRegion::Global
+                },
+            );
+        }
         // 小浣熊 LLM 网关基址以 /v2 结尾，通用 openai_chat 会传 /v1/chat/completions；
         // 固定拼成 {base}/chat/completions，避免 /v2/v1 双版本路径。
         if base_url == super::raccoon_oauth_auth::RACCOON_LLM_BASE {
@@ -1064,6 +1107,9 @@ impl ProviderAdapter for ClaudeAdapter {
             AuthStrategy::RaccoonOAuth => {
                 super::raccoon_oauth_auth::raccoon_chat_headers(&auth.api_key)?
             }
+            AuthStrategy::WorkbuddyCnOAuth | AuthStrategy::WorkbuddyGlobalOAuth => {
+                Vec::new()
+            }
             AuthStrategy::GitHubCopilot => {
                 super::copilot_auth::build_copilot_request_headers(&auth.api_key)?
             }
@@ -1082,6 +1128,9 @@ impl ProviderAdapter for ClaudeAdapter {
         }
 
         if provider.is_xai_oauth() || provider.is_raccoon_oauth() {
+            return true;
+        }
+        if provider.is_workbuddy_oauth() {
             return true;
         }
 

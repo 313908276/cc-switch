@@ -45,6 +45,8 @@ export interface GroupAccountRow {
   users: ManagedAccountUser[];
   /** 右侧的额度（AccountQuotaColumn）；需要重新登录的账号不传 */
   quota?: React.ReactNode;
+  /** 账号行的操作结果（如领取积分的结果），显示在登录日期下方 */
+  feedback?: React.ReactNode;
   /** ⋯ 里删除项的文案（Kimi Code 自己的登录是「移出列表」） */
   removeLabel?: string;
   /** 删除项不能点的原因（Kimi 正在用的号要先切走），照常列出、原因写在下面 */
@@ -766,6 +768,14 @@ function AccountRow({
                 {part}
               </React.Fragment>
             ))}
+          </div>
+        )}
+        {account.feedback && (
+          <div
+            role="status"
+            className="mt-0.5 flex min-w-0 items-center gap-1 text-caption"
+          >
+            {account.feedback}
           </div>
         )}
         {/* 单独一行：跟在第二行后面时，窄窗口里会把域名、登录日期挤成省略号 */}

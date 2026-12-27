@@ -44,7 +44,9 @@ export interface CodexProviderPreset extends PresetFamilyFields {
     | "codex_oauth"
     | "xai_oauth"
     | "github_copilot"
-    | "raccoon_oauth";
+    | "raccoon_oauth"
+    | "workbuddy_cn_oauth"
+    | "workbuddy_global_oauth";
   // OAuth 预设：隐藏 API Key 输入，保存前要求已登录托管账号
   requiresOAuth?: boolean;
   // Codex Chat 本地路由模式下的模型目录
@@ -3831,6 +3833,50 @@ requires_openai_auth = true`,
     category: "third_party",
     icon: "raccoon",
     iconColor: "#0EA5E9",
+  },
+  {
+    // WorkBuddy 国内版 OAuth：Token 由本地路由按请求注入，上游固定 Chat Completions。
+    name: "WorkBuddy 国内版",
+    websiteUrl: "https://www.workbuddy.cn",
+    auth: generateThirdPartyAuth(""),
+    config: [
+      'model_provider = "custom"',
+      'model = "glm-5.3"',
+      "",
+      "[model_providers.custom]",
+      'name = "workbuddy-cn"',
+      'base_url = "https://www.workbuddy.cn"',
+      'wire_api = "chat"',
+      "requires_openai_auth = false",
+    ].join("\n"),
+    apiFormat: "openai_chat",
+    providerType: "workbuddy_cn_oauth",
+    requiresOAuth: true,
+    category: "third_party",
+    icon: "workbuddy",
+    iconColor: "#2563EB",
+  },
+  {
+    // WorkBuddy AI（国际版）OAuth：Token 由本地路由按请求注入，上游固定 Chat Completions。
+    name: "WorkBuddy AI",
+    websiteUrl: "https://www.workbuddy.ai",
+    auth: generateThirdPartyAuth(""),
+    config: [
+      'model_provider = "custom"',
+      'model = "gpt-5.4"',
+      "",
+      "[model_providers.custom]",
+      'name = "workbuddy-ai"',
+      'base_url = "https://www.workbuddy.ai"',
+      'wire_api = "chat"',
+      "requires_openai_auth = false",
+    ].join("\n"),
+    apiFormat: "openai_chat",
+    providerType: "workbuddy_global_oauth",
+    requiresOAuth: true,
+    category: "third_party",
+    icon: "workbuddy",
+    iconColor: "#1D4ED8",
   },
   {
     name: "Nvidia",

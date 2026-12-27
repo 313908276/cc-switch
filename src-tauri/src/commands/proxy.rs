@@ -195,6 +195,31 @@ pub async fn set_proxy_stack_member(
     result
 }
 
+/// 启用 / 停用一家 Stack 供应商（`disabled` 是目标值）：停用后仍在名单里、保留统一模型名
+/// 配置，但不再发布模型，统一模型名分流和直接指向它的请求都跳过它。失败语义同
+/// [`set_proxy_stack_member`]。
+#[tauri::command]
+pub async fn set_proxy_stack_member_disabled(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    provider_id: String,
+    disabled: bool,
+) -> Result<Option<&'static str>, crate::mode::controller::StackWriteError> {
+    let app =
+        require_mode_app(&app_type).map_err(crate::mode::controller::StackWriteError::unchanged)?;
+    let result = crate::mode::controller::set_stack_member_disabled(
+        state.inner(),
+        &app,
+        &provider_id,
+        disabled,
+    )
+    .await;
+    // 托盘菜单的聚合列表按名单显示（停用仍算成员，菜单项不变），但默认标记等以最新状态为准。
+    crate::tray::refresh_tray_menu(&app_handle);
+    result
+}
+
 /// Claude Code 聚合模式：一次保存四档绑定，跟客户端契约同一次操作落定。
 #[tauri::command]
 pub async fn set_proxy_stack_role_bindings(
@@ -205,6 +230,28 @@ pub async fn set_proxy_stack_role_bindings(
     let app = require_proxy_app(&app_type)
         .map_err(crate::mode::controller::StackWriteError::unchanged)?;
     crate::mode::controller::set_stack_role_bindings(state.inner(), &app, bindings).await
+}
+
+/// 聚合模式的统一模型名（别名）：当前配置 + 可选的来源模型（聚合名单里所有供应商的模型）。
+#[tauri::command]
+pub async fn get_stack_model_aliases(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<crate::mode::stack::StackAliasesView, String> {
+    let app = require_mode_app(&app_type)?;
+    crate::mode::controller::stack_aliases_view(state.inner(), &app)
+}
+
+/// 保存聚合模式的统一模型名（别名）：对外只发布统一名，请求按成员轮流分流。
+#[tauri::command]
+pub async fn set_stack_model_aliases(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    aliases: Vec<crate::mode::state::ModelAlias>,
+) -> Result<(), crate::mode::controller::StackWriteError> {
+    let app = require_proxy_app(&app_type)
+        .map_err(crate::mode::controller::StackWriteError::unchanged)?;
+    crate::mode::controller::set_stack_model_aliases(state.inner(), &app, aliases).await
 }
 
 /// Codex 聚合的模型被别的模型目录挡住时，改用 CC Switch 生成的目录（去掉指向别的文件的

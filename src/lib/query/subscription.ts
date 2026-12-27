@@ -265,6 +265,17 @@ export async function invalidateManagedAuthQuotaCaches(
     } else if (accountId) {
       quotaKeys.push(["raccoon_oauth", "quota", accountId]);
     }
+  } else if (
+    authProvider === "workbuddy_cn_oauth" ||
+    authProvider === "workbuddy_global_oauth"
+  ) {
+    const region = authProvider === "workbuddy_cn_oauth" ? "cn" : "global";
+    quotaKeys.push(["workbuddy_oauth", "quota", region, "default"]);
+    if (allAccounts) {
+      quotaKeys.push(["workbuddy_oauth", "quota", region]);
+    } else if (accountId) {
+      quotaKeys.push(["workbuddy_oauth", "quota", region, accountId]);
+    }
   } else if (authProvider === "codebuddy_oauth") {
     if (allAccounts) {
       quotaKeys.push(["codebuddy_oauth", "quota"]);
@@ -599,6 +610,65 @@ export function useRaccoonQuota(
 ) {
   const accountId = resolveManagedAccountId(meta, PROVIDER_TYPES.RACCOON_OAUTH);
   return useRaccoonQuotaByAccountId(accountId, options);
+}
+
+export type WorkbuddyQuotaRegion = "cn" | "global";
+
+export function workbuddyQuotaRegion(
+  providerType: string | undefined,
+): WorkbuddyQuotaRegion | null {
+  if (providerType === PROVIDER_TYPES.WORKBUDDY_CN_OAUTH) return "cn";
+  if (providerType === PROVIDER_TYPES.WORKBUDDY_GLOBAL_OAUTH) return "global";
+  return null;
+}
+
+export function useWorkbuddyQuotaByAccountId(
+  region: WorkbuddyQuotaRegion | null,
+  accountId: string | null,
+  options: UseCodexOauthQuotaOptions = {},
+) {
+  const {
+    enabled = true,
+    autoQuery = false,
+    autoQueryIntervalMinutes = 5,
+  } = options;
+  const policy = useQuotaPolicy();
+  const autoAllowed = policy.autoAllowed;
+  const query = useQuery({
+    queryKey: [
+      "workbuddy_oauth",
+      "quota",
+      region ?? "cn",
+      accountId ?? "default",
+    ],
+    queryFn: () =>
+      subscriptionApi.getWorkbuddyOauthQuota(region ?? "cn", accountId),
+    enabled: autoAllowed && enabled && region !== null,
+    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
+    staleTime:
+      autoQueryIntervalMinutes > 0
+        ? Math.max(autoQueryIntervalMinutes, 1) * 60 * 1000
+        : REFETCH_INTERVAL,
+    retry: 1,
+  });
+  return { ...query, manualIdle: isManualIdle(policy, query) };
+}
+
+export function useWorkbuddyQuota(
+  meta: ProviderMeta | undefined,
+  options: UseCodexOauthQuotaOptions = {},
+) {
+  const region = workbuddyQuotaRegion(meta?.providerType);
+  const providerType =
+    region === "cn"
+      ? PROVIDER_TYPES.WORKBUDDY_CN_OAUTH
+      : region === "global"
+        ? PROVIDER_TYPES.WORKBUDDY_GLOBAL_OAUTH
+        : undefined;
+  const accountId = providerType
+    ? resolveManagedAccountId(meta, providerType)
+    : null;
+  return useWorkbuddyQuotaByAccountId(region, accountId, options);
 }
 
 let agyForceRefreshEpoch = 0;

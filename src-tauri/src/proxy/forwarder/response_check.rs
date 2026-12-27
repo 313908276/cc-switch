@@ -587,6 +587,100 @@ impl RequestForwarder {
         }
         Ok(response)
     }
+
+    /// WorkBuddy always returns SSE (even for non-streaming client requests).
+    /// Non-streaming: aggregate into a single chat.completion JSON.
+    /// Streaming: rebuild SSE through StreamNormalizeState and buffer the result.
+    pub(super) async fn validate_workbuddy_success_response(
+        &self,
+        response: ProxyResponse,
+        client_streaming: bool,
+    ) -> Result<ProxyResponse, ProxyError> {
+        let status = response.status();
+        let response_headers = response.headers().clone();
+        let encoding = get_content_encoding(response.headers());
+        let raw = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES).await?;
+        let decoded = match encoding {
+            Some(encoding) => {
+                match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
+                    Ok(Some(decompressed)) => decompressed,
+                    _ => raw.to_vec(),
+                }
+            }
+            None => raw.to_vec(),
+        };
+        let body_text = String::from_utf8(decoded).unwrap_or_default();
+
+        if !client_streaming {
+            let aggregated = crate::proxy::providers::workbuddy_protocol::aggregate_stream(
+                &body_text,
+            )
+            .map_err(|failure| ProxyError::UpstreamError {
+                status: failure.status,
+                body: Some(failure.message),
+            })?;
+            let mut headers = response_headers;
+            headers.remove(http::header::CONTENT_LENGTH);
+            headers.remove(http::header::CONTENT_ENCODING);
+            headers.remove(http::header::TRANSFER_ENCODING);
+            headers.insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("application/json"),
+            );
+            return Ok(ProxyResponse::buffered(
+                status,
+                headers,
+                Bytes::from(aggregated.into_bytes()),
+            ));
+        }
+
+        // Streaming: normalize each data frame and buffer the rebuilt SSE.
+        use crate::proxy::providers::workbuddy_protocol::{StreamLineAction, StreamNormalizeState};
+        let mut state = StreamNormalizeState::new();
+        let mut out = String::new();
+        for raw_line in body_text.split('\n') {
+            let line = raw_line.trim_end_matches('\r');
+            match state.process_line(line) {
+                StreamLineAction::Emit(text) => {
+                    out.push_str(&text);
+                    out.push('\n');
+                    if text.starts_with("data:") {
+                        out.push('\n');
+                    }
+                }
+                StreamLineAction::Done => {
+                    out.push_str("data: [DONE]\n\n");
+                    break;
+                }
+                StreamLineAction::Skip => {}
+                StreamLineAction::Fail(failure) => {
+                    return Err(ProxyError::UpstreamError {
+                        status: failure.status,
+                        body: Some(failure.message),
+                    });
+                }
+            }
+        }
+        state
+            .finish()
+            .map_err(|failure| ProxyError::UpstreamError {
+                status: failure.status,
+                body: Some(failure.message),
+            })?;
+        let mut headers = response_headers;
+        headers.remove(http::header::CONTENT_LENGTH);
+        headers.remove(http::header::CONTENT_ENCODING);
+        headers.remove(http::header::TRANSFER_ENCODING);
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("text/event-stream"),
+        );
+        Ok(ProxyResponse::buffered(
+            status,
+            headers,
+            Bytes::from(out.into_bytes()),
+        ))
+    }
 }
 
 /// The `UpstreamError` for a non-2xx response, with its (decoded, size-capped)

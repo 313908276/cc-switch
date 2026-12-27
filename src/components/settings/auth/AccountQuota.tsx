@@ -45,7 +45,11 @@ import type {
   AgyAccountQuota as AgyAccountQuotaResult,
   SubscriptionQuota,
 } from "@/types/subscription";
-import type { CodebuddyQuota, RaccoonQuotaSnapshot } from "@/lib/api/auth";
+import type {
+  CodebuddyQuota,
+  RaccoonQuotaSnapshot,
+  WorkbuddyQuotaSnapshot,
+} from "@/lib/api/auth";
 import { useCopilotQuota } from "@/lib/query/copilot";
 import { copilotQuotaRows } from "@/components/CopilotQuotaFooter";
 import {
@@ -56,6 +60,7 @@ import {
   useKimiAccountQuota,
   useXaiOauthQuotaByAccountId,
   useRaccoonQuotaByAccountId,
+  useWorkbuddyQuotaByAccountId,
 } from "@/lib/query/subscription";
 import { isTransientUsageError, KEEP_LAST_GOOD_MS } from "@/lib/query/queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -536,6 +541,76 @@ export function RaccoonAccountQuota({
           reason: extractErrorMessage(error) || t("subscription.queryFailed"),
         }
       : raccoonQuotaState(t, quota, loading, i18n.language);
+  return (
+    <AccountQuotaColumn
+      login={login}
+      state={state}
+      queriedAt={quota?.queriedAt ?? null}
+      loading={loading}
+      onRefresh={() => void refetch()}
+      idle={manualIdle}
+    />
+  );
+}
+
+/** WorkBuddy 积分（余额型，没有固定总额，用 note 行写「可用积分 N」）。 */
+export function workbuddyOauthQuotaState(
+  t: TFunction,
+  quota: WorkbuddyQuotaSnapshot | undefined,
+  loading: boolean,
+  locale = "zh",
+): AccountQuotaState {
+  if (!quota) return loading ? { kind: "loading" } : null;
+  if (!quota.success) {
+    return {
+      kind: "failed",
+      reason: quota.requiresReauth
+        ? t("workbuddyOauth.quotaReauthRequired", {
+            defaultValue: "登录已失效，请重新登录",
+          })
+        : quota.error || t("subscription.queryFailed"),
+    };
+  }
+  const formatted = new Intl.NumberFormat(locale, {
+    maximumFractionDigits: 2,
+  }).format(quota.availableCredits ?? 0);
+  return {
+    kind: "note",
+    text: t("workbuddyOauth.quotaAvailable", {
+      formatted,
+      defaultValue: "可用积分 {{formatted}}",
+    }),
+  };
+}
+
+export function WorkbuddyOauthAccountQuota({
+  region,
+  accountId,
+  login,
+}: {
+  region: "cn" | "global";
+  accountId: string;
+  login: string;
+}) {
+  const { t, i18n } = useTranslation();
+  const {
+    data: quota,
+    isFetching: loading,
+    isError,
+    error,
+    refetch,
+    manualIdle,
+  } = useWorkbuddyQuotaByAccountId(region, accountId, {
+    enabled: true,
+    autoQuery: false,
+  });
+  const state =
+    isError && !quota
+      ? {
+          kind: "failed" as const,
+          reason: extractErrorMessage(error) || t("subscription.queryFailed"),
+        }
+      : workbuddyOauthQuotaState(t, quota, loading, i18n.language);
   return (
     <AccountQuotaColumn
       login={login}

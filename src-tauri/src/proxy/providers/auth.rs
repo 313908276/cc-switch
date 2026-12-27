@@ -104,6 +104,12 @@ pub enum AuthStrategy {
     ///
     /// access token 由 RaccoonOAuthManager 动态获取/续期并由 forwarder 注入。
     RaccoonOAuth,
+
+    /// WorkBuddy 国内版 OAuth（OpenAI Chat Completions 上游）
+    WorkbuddyCnOAuth,
+
+    /// WorkBuddy 国际版 OAuth（OpenAI Chat Completions 上游）
+    WorkbuddyGlobalOAuth,
 }
 
 #[cfg(test)]
@@ -164,7 +170,10 @@ mod tests {
             AuthStrategy::GoogleOAuth,
             AuthStrategy::GitHubCopilot,
             AuthStrategy::CodexOAuth,
+            AuthStrategy::XaiOAuth,
             AuthStrategy::RaccoonOAuth,
+            AuthStrategy::WorkbuddyCnOAuth,
+            AuthStrategy::WorkbuddyGlobalOAuth,
         ];
 
         for (i, s1) in strategies.iter().enumerate() {

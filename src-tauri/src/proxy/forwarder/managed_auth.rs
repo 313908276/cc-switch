@@ -1,6 +1,9 @@
 //! Live tokens for managed-account providers (GitHub Copilot, Codex OAuth, xAI OAuth).
 
 use super::*;
+use crate::proxy::providers::workbuddy_oauth_auth::{
+    WorkbuddyAuthMaterial, WorkbuddyOAuthError, WorkbuddyRegion,
+};
 
 impl RequestForwarder {
     /// Live token for the GitHub Copilot account bound in `provider.meta`
@@ -238,5 +241,96 @@ impl RequestForwarder {
                 log::error!("[RaccoonOAuth] 上游 401 后强制刷新失败: {error}");
                 ProxyError::AuthError(format!("小浣熊 OAuth 认证失败: {error}"))
             })
+    }
+
+    fn workbuddy_region(provider: &Provider) -> Result<WorkbuddyRegion, ProxyError> {
+        if provider.is_workbuddy_cn_oauth() {
+            Ok(WorkbuddyRegion::Cn)
+        } else if provider.is_workbuddy_global_oauth() {
+            Ok(WorkbuddyRegion::Global)
+        } else {
+            Err(ProxyError::AuthError(
+                "Provider 不是 WorkBuddy OAuth 类型".to_string(),
+            ))
+        }
+    }
+
+    /// Resolve the bound WorkBuddy account and return the complete auth material
+    /// (token, uid, enterprise/domain) needed for chat headers.
+    pub(super) async fn workbuddy_auth_material(
+        &self,
+        provider: &Provider,
+    ) -> Result<WorkbuddyAuthMaterial, ProxyError> {
+        let region = Self::workbuddy_region(provider)?;
+        let Some(app_handle) = &self.app_handle else {
+            return Err(ProxyError::AuthError(
+                "WorkBuddy OAuth 认证不可用（无 AppHandle）".to_string(),
+            ));
+        };
+        let manager = match region {
+            WorkbuddyRegion::Cn => app_handle
+                .state::<crate::commands::WorkbuddyCnOAuthState>()
+                .0
+                .clone(),
+            WorkbuddyRegion::Global => app_handle
+                .state::<crate::commands::WorkbuddyGlobalOAuthState>()
+                .0
+                .clone(),
+        };
+        let bound_id = provider
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.managed_account_id_for(region.provider_type()));
+        let account_id = match bound_id {
+            Some(id) => match manager.get_valid_material_for_account(&id).await {
+                Ok(material) => return Ok(material),
+                Err(WorkbuddyOAuthError::AccountNotFound(_)) => {
+                    log::warn!("[WorkBuddyOAuth] 绑定的账号 {id} 已不存在，回退到默认账号");
+                    manager.resolve_account_id(None).await.ok_or_else(|| {
+                        ProxyError::AuthError("WorkBuddy OAuth 认证失败: 无可用账号".to_string())
+                    })?
+                }
+                Err(error) => return Err(Self::workbuddy_proxy_error(error)),
+            },
+            None => manager.resolve_account_id(None).await.ok_or_else(|| {
+                ProxyError::AuthError("WorkBuddy OAuth 认证失败: 无可用账号".to_string())
+            })?,
+        };
+        manager
+            .get_valid_material_for_account(&account_id)
+            .await
+            .map_err(Self::workbuddy_proxy_error)
+    }
+
+    pub(super) async fn workbuddy_refresh_after_401(
+        &self,
+        provider: &Provider,
+        account_id: &str,
+        rejected_access_token: &str,
+    ) -> Result<WorkbuddyAuthMaterial, ProxyError> {
+        let region = Self::workbuddy_region(provider)?;
+        let Some(app_handle) = &self.app_handle else {
+            return Err(ProxyError::AuthError(
+                "WorkBuddy OAuth 认证不可用（无 AppHandle）".to_string(),
+            ));
+        };
+        let manager = match region {
+            WorkbuddyRegion::Cn => app_handle
+                .state::<crate::commands::WorkbuddyCnOAuthState>()
+                .0
+                .clone(),
+            WorkbuddyRegion::Global => app_handle
+                .state::<crate::commands::WorkbuddyGlobalOAuthState>()
+                .0
+                .clone(),
+        };
+        manager
+            .refresh_material_after_upstream_401(account_id, rejected_access_token)
+            .await
+            .map_err(Self::workbuddy_proxy_error)
+    }
+
+    fn workbuddy_proxy_error(error: WorkbuddyOAuthError) -> ProxyError {
+        ProxyError::AuthError(format!("WorkBuddy OAuth 认证失败: {error}"))
     }
 }

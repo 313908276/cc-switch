@@ -133,32 +133,39 @@ impl Database {
         Ok(affected)
     }
 
-    /// Detach Claude and Codex cards from removed Raccoon accounts in one transaction,
-    /// keeping the card on `raccoon_oauth` (with `authBinding` preserved) so it follows
-    /// the default account. Edits raw `meta` JSON so unknown metadata keys survive.
-    pub(crate) fn unbind_raccoon_managed_accounts(
+    /// Detach Claude and Codex cards from removed managed OAuth accounts in one
+    /// transaction, keeping each card on its provider (with `authBinding`
+    /// preserved) so it follows that provider's default account. Edits raw
+    /// `meta` JSON so unknown metadata keys survive.
+    pub(crate) fn unbind_managed_accounts(
         &self,
+        auth_providers: &[&str],
         account_ids: &[String],
     ) -> Result<Vec<String>, AppError> {
-        if account_ids.is_empty() {
+        if account_ids.is_empty() || auth_providers.is_empty() {
             return Ok(Vec::new());
         }
+        let placeholders = std::iter::repeat("?")
+            .take(auth_providers.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, app_type, meta,
+                trim(json_extract(meta, '$.authBinding.accountId')) FROM providers
+             WHERE app_type IN ('claude', 'codex')
+               AND json_extract(meta, '$.authBinding.authProvider') IN ({placeholders})
+             ORDER BY app_type, id"
+        );
         let mut conn = lock_conn!(self.conn);
         let tx = conn
             .transaction()
             .map_err(|e| AppError::Database(e.to_string()))?;
         let rows = {
             let mut stmt = tx
-                .prepare(
-                    "SELECT id, app_type, meta,
-                        trim(json_extract(meta, '$.authBinding.accountId')) FROM providers
-                 WHERE app_type IN ('claude', 'codex')
-                   AND json_extract(meta, '$.authBinding.authProvider') = 'raccoon_oauth'
-                 ORDER BY app_type, id",
-                )
+                .prepare(&sql)
                 .map_err(|e| AppError::Database(e.to_string()))?;
             let rows = stmt
-                .query_map([], |row| {
+                .query_map(rusqlite::params_from_iter(auth_providers.iter()), |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -198,6 +205,16 @@ impl Database {
         }
         tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
         Ok(affected)
+    }
+
+    pub(crate) fn unbind_raccoon_managed_accounts(
+        &self,
+        account_ids: &[String],
+    ) -> Result<Vec<String>, AppError> {
+        self.unbind_managed_accounts(
+            &[crate::provider_kind::RACCOON_OAUTH_PROVIDER],
+            account_ids,
+        )
     }
 
     /// 一行读不出来就整体报错（见 [`super::Rows::into_strict`]）。只展示、不写的地方用
