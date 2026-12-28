@@ -12,6 +12,7 @@ export type ManagedAuthProvider =
   | "workbuddy_account"
   | "codebuddy_oauth"
   | "raccoon_oauth"
+  | "raccoon_account"
   | "workbuddy_cn_oauth"
   | "workbuddy_global_oauth"
   | "claude_official";
@@ -451,6 +452,72 @@ export async function getRaccoonOauthModelsDetailed(
   return invoke<RaccoonModelInfo[]>("get_raccoon_oauth_models_detailed", {
     accountId: accountId || null,
   });
+}
+
+/** 小浣熊客户端（商汤小浣熊桌面端）此刻的运行与登录情况。 */
+export interface RaccoonLiveState {
+  /** 检测到安装包、数据目录、凭据文件或运行中进程 */
+  installed: boolean;
+  running: boolean;
+  signedIn: boolean;
+  /** 认得出当前登录的账号（JWT 里有 sub） */
+  recognized: boolean;
+  /** 当前登录已经收录过 */
+  imported: boolean;
+  /** 当前登录还没收录时给出它的显示名 */
+  uncollectedLogin?: string | null;
+  /** 最近一次「重新登录」的结果（后端留一会儿，按 id 只提示一次） */
+  reauth?: RaccoonReauthOutcome | null;
+}
+
+/** 「重新登录」的结果：登回了原来的号（替换了它的快照），或登进了别的号（按普通收录处理）。 */
+export interface RaccoonReauthOutcome {
+  /** 这次结果的标识（完成时刻，毫秒） */
+  id: number;
+  targetId: string;
+  targetLogin: string;
+  accountId: string;
+  login: string;
+  sameAccount: boolean;
+  /** 登进了别的号，而且是新收录的 */
+  created: boolean;
+}
+
+export interface RaccoonImportResult {
+  account: ManagedAuthAccount;
+  /** 新收录的；false 表示这个号已在列表里，只更新了快照 */
+  created: boolean;
+}
+
+export async function raccoonAccountLiveState(): Promise<RaccoonLiveState> {
+  return invoke<RaccoonLiveState>("raccoon_account_live_state");
+}
+
+/** 收录小浣熊客户端当前登录的账号（已收录的就更新快照）。 */
+export async function raccoonAccountImportCurrent(): Promise<RaccoonImportResult> {
+  return invoke<RaccoonImportResult>("raccoon_account_import_current");
+}
+
+/**
+ * 先收录当前账号，再删掉客户端的 auth.json，让客户端下次打开停在登录页
+ * （不调用服务端登出）。要求客户端已退出。
+ *
+ * 传 `reauthAccountId` 是「重新登录」这个账号：之后登回它时替换它的旧快照，结果经
+ * `raccoonAccountLiveState` 的 `reauth` 告诉界面。
+ */
+export async function raccoonAccountPrepareNewLogin(
+  reauthAccountId?: string,
+): Promise<ManagedAuthAccount | null> {
+  return invoke<ManagedAuthAccount | null>(
+    "raccoon_account_prepare_new_login",
+    {
+      reauthAccountId: reauthAccountId ?? null,
+    },
+  );
+}
+
+export async function raccoonAccountOpenApp(): Promise<void> {
+  return invoke("raccoon_account_open_app");
 }
 
 /** 切卡时切换 Claude Code 登录的状态。 */

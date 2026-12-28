@@ -103,7 +103,8 @@ export function useManagedAuth(
             authProvider === "codebuddy_oauth" ||
             authProvider === "agy_oauth"
           ? 15_000
-          : authProvider === "workbuddy_account"
+          : authProvider === "workbuddy_account" ||
+              authProvider === "raccoon_account"
             ? 5_000
             : false,
   });

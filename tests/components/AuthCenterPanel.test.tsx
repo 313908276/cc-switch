@@ -70,6 +70,11 @@ vi.mock("@/components/settings/auth/WorkBuddyAccountSection", () => ({
     <div data-testid="workbuddy" data-help-side={helpSide} />
   ),
 }));
+vi.mock("@/components/settings/auth/RaccoonAccountSection", () => ({
+  RaccoonAccountSection: ({ helpSide }: { helpSide?: string }) => (
+    <div data-testid="raccoon-client" data-help-side={helpSide} />
+  ),
+}));
 vi.mock("@/components/settings/auth/AutoQuotaToggle", () => ({
   AutoQuotaToggle: () => null,
 }));
@@ -200,7 +205,7 @@ describe("AuthCenterPanel scroll target", () => {
 });
 
 const CARD_TEST_ID =
-  /^(claude|copilot|codex|xai|raccoon|workbuddy-cn|workbuddy-global|kimi|dsh|agy|workbuddy|codebuddy|qoder)$/;
+  /^(claude|copilot|codex|xai|raccoon|raccoon-client|workbuddy-cn|workbuddy-global|kimi|dsh|agy|workbuddy|codebuddy|qoder)$/;
 
 const renderedCards = () => screen.queryAllByTestId(CARD_TEST_ID);
 
@@ -232,6 +237,7 @@ describe("AuthCenterPanel card order and visibility", () => {
       "codex",
       "xai",
       "raccoon",
+      "raccoon-client",
       "workbuddy-cn",
       "workbuddy-global",
       "kimi",
@@ -263,6 +269,7 @@ describe("AuthCenterPanel card order and visibility", () => {
       "codex",
       "xai",
       "raccoon",
+      "raccoon-client",
       "workbuddy-cn",
       "workbuddy-global",
       "kimi",
@@ -340,6 +347,7 @@ describe("AuthCenterPanel card order and visibility", () => {
       ["codex", "bottom"],
       ["xai", "bottom"],
       ["raccoon", "bottom"],
+      ["raccoon-client", "bottom"],
       ["workbuddy-cn", "bottom"],
       ["workbuddy-global", "bottom"],
       ["kimi", "bottom"],
@@ -392,6 +400,7 @@ describe("AuthCenterPanel card order and visibility", () => {
       ["xai", "bottom"],
       ["codex", "bottom"],
       ["raccoon", "bottom"],
+      ["raccoon-client", "bottom"],
       ["workbuddy-cn", "bottom"],
       ["workbuddy-global", "top"],
     ]);
@@ -452,6 +461,7 @@ describe("AuthCenterPanel card order and visibility", () => {
       "codex",
       "xai",
       "raccoon",
+      "raccoon-client",
       "workbuddy-cn",
       "workbuddy-global",
       "agy",
@@ -476,6 +486,7 @@ describe("AuthCenterPanel card order and visibility", () => {
       "copilot",
       "xai",
       "raccoon",
+      "raccoon-client",
       "workbuddy-cn",
       "workbuddy-global",
     ]);
@@ -499,6 +510,7 @@ describe("AuthCenterPanel card order and visibility", () => {
         "codex_oauth",
         "xai_oauth",
         "raccoon_oauth",
+        "raccoon_account",
         "workbuddy_cn_oauth",
         "workbuddy_global_oauth",
       ],

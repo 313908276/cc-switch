@@ -6,6 +6,7 @@ use crate::commands::claude_account::ClaudeAccountState;
 use crate::commands::codebuddy_account::CodebuddyAccountState;
 use crate::commands::codex_oauth::CodexOAuthState;
 use crate::commands::copilot::CopilotAuthState;
+use crate::commands::raccoon_account::{run_raccoon, RaccoonAccountState};
 use crate::commands::raccoon_oauth::{map_raccoon_account, RaccoonOAuthState};
 use crate::commands::workbuddy_account::{run_workbuddy, WorkBuddyAccountState};
 use crate::commands::workbuddy_oauth::{
@@ -28,9 +29,10 @@ use crate::services::codebuddy_account::CodebuddyAccount;
 use crate::services::provider::agy_direct;
 use crate::services::provider::official_account_cards::{
     AUTH_PROVIDER_AGY_OAUTH, AUTH_PROVIDER_CLAUDE_OFFICIAL, AUTH_PROVIDER_CODEBUDDY_OAUTH,
-    AUTH_PROVIDER_CODEX_OAUTH, AUTH_PROVIDER_GITHUB_COPILOT, AUTH_PROVIDER_WORKBUDDY_ACCOUNT,
-    AUTH_PROVIDER_XAI_OAUTH,
+    AUTH_PROVIDER_CODEX_OAUTH, AUTH_PROVIDER_GITHUB_COPILOT, AUTH_PROVIDER_RACCOON_ACCOUNT,
+    AUTH_PROVIDER_WORKBUDDY_ACCOUNT, AUTH_PROVIDER_XAI_OAUTH,
 };
+use crate::services::raccoon_account::RaccoonAccount;
 use crate::services::workbuddy_account::WorkBuddyAccount;
 use crate::store::AppState;
 
@@ -101,6 +103,7 @@ fn ensure_auth_provider(auth_provider: &str) -> Result<&'static str, String> {
         WORKBUDDY_GLOBAL_OAUTH_PROVIDER => Ok(WORKBUDDY_GLOBAL_OAUTH_PROVIDER),
         AUTH_PROVIDER_AGY_OAUTH => Ok(AUTH_PROVIDER_AGY_OAUTH),
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Ok(AUTH_PROVIDER_WORKBUDDY_ACCOUNT),
+        AUTH_PROVIDER_RACCOON_ACCOUNT => Ok(AUTH_PROVIDER_RACCOON_ACCOUNT),
         AUTH_PROVIDER_CODEBUDDY_OAUTH => Ok(AUTH_PROVIDER_CODEBUDDY_OAUTH),
         AUTH_PROVIDER_CLAUDE_OFFICIAL => Ok(AUTH_PROVIDER_CLAUDE_OFFICIAL),
         _ => Err(format!("Unsupported auth provider: {auth_provider}")),
@@ -197,6 +200,28 @@ pub(crate) fn map_workbuddy_account(
     }
 }
 
+/// 小浣熊客户端账号：「默认」是客户端当前登录的那个号；JWT 已过期的标成需要重新登录。
+pub(crate) fn map_raccoon_client_account(
+    account: RaccoonAccount,
+    current_account_id: Option<&str>,
+) -> ManagedAuthAccount {
+    ManagedAuthAccount {
+        is_default: current_account_id == Some(account.id.as_str()),
+        login: account.label(),
+        avatar_url: account.avatar_url,
+        authenticated_at: account.added_at,
+        github_domain: "xiaohuanxiong.com".to_string(),
+        reauth_required: false,
+        requires_reauth: account.expired,
+        account_kind: None,
+        login_expires_at: None,
+        plan: None,
+        rate_limit_tier: None,
+        provider: AUTH_PROVIDER_RACCOON_ACCOUNT.to_string(),
+        id: account.id,
+    }
+}
+
 /// CodeBuddy 账号：`github_domain` 放 `auth.domain`（国内版 / 国际版），`requires_reauth` 表示
 /// refresh token 已过期。
 pub(crate) fn map_codebuddy_account(
@@ -241,6 +266,10 @@ fn map_claude_account(account: ClaudeAccount) -> ManagedAuthAccount {
 
 fn workbuddy_login_unsupported() -> String {
     "WorkBuddy accounts are added from the desktop app's current sign-in".to_string()
+}
+
+fn raccoon_login_unsupported() -> String {
+    "Raccoon client accounts are added from the client's current sign-in".to_string()
 }
 
 fn map_device_code_response(
@@ -421,6 +450,7 @@ pub async fn auth_start_login(
             })
         }
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Err(workbuddy_login_unsupported()),
+        AUTH_PROVIDER_RACCOON_ACCOUNT => Err(raccoon_login_unsupported()),
         RACCOON_OAUTH_PROVIDER => {
             let start = raccoon_state
                 .0
@@ -595,6 +625,7 @@ pub async fn auth_poll_for_account(
             Ok(Some(map_agy_account(account, current.as_deref())))
         }
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Err(workbuddy_login_unsupported()),
+        AUTH_PROVIDER_RACCOON_ACCOUNT => Err(raccoon_login_unsupported()),
         AUTH_PROVIDER_CODEBUDDY_OAUTH => {
             let Some(account) = codebuddy_state
                 .0
@@ -699,6 +730,7 @@ pub async fn auth_get_status(
     xai_state: State<'_, XaiOAuthState>,
     agy_state: State<'_, AgyAccountState>,
     workbuddy_state: State<'_, WorkBuddyAccountState>,
+    raccoon_account_state: State<'_, RaccoonAccountState>,
     codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
     raccoon_state: State<'_, RaccoonOAuthState>,
@@ -816,6 +848,23 @@ pub async fn auth_get_status(
                 uncollected_login: None,
             })
         }
+        // 「默认账号」是小浣熊客户端当前登录的号
+        AUTH_PROVIDER_RACCOON_ACCOUNT => {
+            let status = run_raccoon(&raccoon_account_state.0, |manager| manager.status()).await?;
+            let current = status.current_account_id;
+            Ok(ManagedAuthStatus {
+                provider: auth_provider.to_string(),
+                authenticated: !status.accounts.is_empty(),
+                default_account_id: current.clone(),
+                migration_error: None,
+                accounts: status
+                    .accounts
+                    .into_iter()
+                    .map(|account| map_raccoon_client_account(account, current.as_deref()))
+                    .collect(),
+                uncollected_login: None,
+            })
+        }
         // 「默认账号」在这里是 CodeBuddy 当前登录的那个号；status() 会顺手收录本机新登录的号
         AUTH_PROVIDER_CODEBUDDY_OAUTH => {
             let status = codebuddy_state
@@ -901,10 +950,22 @@ pub async fn auth_remove_account(
     auth_provider: String,
     account_id: String,
     app_state: State<'_, AppState>,
+    raccoon_account_state: State<'_, RaccoonAccountState>,
     raccoon_state: State<'_, RaccoonOAuthState>,
     workbuddy_cn_state: State<'_, WorkbuddyCnOAuthState>,
     workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
 ) -> Result<(), String> {
+    if auth_provider == AUTH_PROVIDER_RACCOON_ACCOUNT {
+        let id = account_id.clone();
+        run_raccoon(&raccoon_account_state.0, move |manager| manager.remove(&id)).await?;
+        unbind_managed_accounts_in_db(
+            app_state.inner(),
+            AUTH_PROVIDER_RACCOON_ACCOUNT,
+            std::slice::from_ref(&account_id),
+        )?;
+        crate::tray::schedule_tray_status_check(&app);
+        return Ok(());
+    }
     if auth_provider == RACCOON_OAUTH_PROVIDER {
         raccoon_state
             .0
@@ -1065,6 +1126,7 @@ pub async fn auth_set_default_account(
     workbuddy_global_state: State<'_, WorkbuddyGlobalOAuthState>,
     agy_state: State<'_, AgyAccountState>,
     workbuddy_state: State<'_, WorkBuddyAccountState>,
+    raccoon_account_state: State<'_, RaccoonAccountState>,
     codebuddy_state: State<'_, CodebuddyAccountState>,
     _claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<(), String> {
@@ -1140,6 +1202,14 @@ pub async fn auth_set_default_account(
             let edition = crate::workbuddy_config::current_edition();
             run_workbuddy(&workbuddy_state.0, move |manager| {
                 manager.switch_to_in_edition(&account_id, edition)
+            })
+            .await
+        }
+        // 还原小浣熊客户端的 auth.json（要求客户端已退出）
+        AUTH_PROVIDER_RACCOON_ACCOUNT => {
+            let id = account_id.clone();
+            run_raccoon(&raccoon_account_state.0, move |manager| {
+                manager.switch_to(&id)
             })
             .await
         }
@@ -1234,6 +1304,8 @@ pub async fn auth_logout(
             .map_err(|e| e.to_string()),
         // WorkBuddy 账号只能逐个删除，没有「删除全部」
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Err("WorkBuddy 账号请逐个删除".to_string()),
+        // 小浣熊客户端账号只能逐个删除，没有「删除全部」
+        AUTH_PROVIDER_RACCOON_ACCOUNT => Err("小浣熊客户端账号请逐个删除".to_string()),
         // CodeBuddy 账号只能逐个删除，没有「删除全部」
         AUTH_PROVIDER_CODEBUDDY_OAUTH => Err("CodeBuddy 账号请逐个删除".to_string()),
         AUTH_PROVIDER_CLAUDE_OFFICIAL => {

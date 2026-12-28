@@ -26,6 +26,7 @@ const unrelatedAccounts = {
   claude_official: "claude@example.test",
   codebuddy_oauth: "codebuddy@example.test",
   raccoon_oauth: "raccoon@example.test",
+  raccoon_account: "raccoon-client@example.test",
   codex_oauth: "codex@example.test",
   github_copilot: "copilot@example.test",
   workbuddy_account: "workbuddy@example.test",

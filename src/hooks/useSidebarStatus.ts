@@ -25,6 +25,7 @@ const MANAGED_AUTH_PROVIDERS: ManagedAuthProvider[] = [
   "codex_oauth",
   "xai_oauth",
   "raccoon_oauth",
+  "raccoon_account",
   "workbuddy_cn_oauth",
   "workbuddy_global_oauth",
 ];

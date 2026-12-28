@@ -1420,6 +1420,12 @@ pub fn run() {
                 let manager = WorkBuddyAccountManager::new(crate::config::get_app_config_dir());
                 app.manage(commands::WorkBuddyAccountState(Arc::new(manager)));
             }
+            // 小浣熊客户端账号（授权中心收录小浣熊客户端 auth.json 快照、切换客户端登录）
+            {
+                use crate::services::raccoon_account::RaccoonAccountManager;
+                let manager = RaccoonAccountManager::new(crate::config::get_app_config_dir());
+                app.manage(commands::RaccoonAccountState(Arc::new(manager)));
+            }
             // CodeBuddy 官方账号（授权中心收录、切 CodeBuddy 的全局登录）
             {
                 use crate::services::codebuddy_account::CodebuddyAccountManager;
@@ -2075,6 +2081,10 @@ pub fn run() {
             commands::workbuddy_account_prepare_new_login,
             commands::workbuddy_account_open_app,
             commands::workbuddy_account_quota,
+            commands::raccoon_account_live_state,
+            commands::raccoon_account_import_current,
+            commands::raccoon_account_prepare_new_login,
+            commands::raccoon_account_open_app,
             commands::codebuddy_account_live,
             commands::codebuddy_account_import_current,
             commands::codebuddy_account_open_login_terminal,

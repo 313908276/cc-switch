@@ -1048,34 +1048,8 @@ impl RaccoonOAuthManager {
     async fn fetch_user_profile(
         &self,
         access_token: &str,
-    ) -> Result<UserProfile, RaccoonOAuthError> {
-        let url = format!(
-            "{}/user_info",
-            self.endpoints.auth_base.trim_end_matches('/')
-        );
-        let response = api_client()
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(API_TIMEOUT_SECS))
-            .headers(api_headers(access_token)?)
-            .send()
-            .await?;
-        let status = response.status().as_u16();
-        let body = read_limited_body(response).await?;
-        if status == 401 || status == 403 {
-            return Err(RaccoonOAuthError::RefreshTokenInvalid);
-        }
-        let data = parse_envelope_data(status, &body)?.unwrap_or(Value::Null);
-        Ok(UserProfile {
-            uid: json_string(&data, "id")
-                .or_else(|| json_string(&data, "uid"))
-                .or_else(|| json_string(&data, "user_id"))
-                .unwrap_or_default(),
-            nickname: json_string(&data, "name")
-                .or_else(|| json_string(&data, "nickname"))
-                .unwrap_or_default(),
-            office_identity: json_string(&data, "office_identity").unwrap_or_default(),
-            avatar_url: json_string(&data, "avatar").or_else(|| json_string(&data, "avatar_url")),
-        })
+    ) -> Result<RaccoonUserProfile, RaccoonOAuthError> {
+        fetch_user_profile_at(&self.endpoints.auth_base, access_token).await
     }
 
     pub async fn fetch_balance_for_account(
@@ -1366,11 +1340,49 @@ struct ExchangedTokens {
     uid_hint: String,
 }
 
-struct UserProfile {
-    uid: String,
-    nickname: String,
-    office_identity: String,
-    avatar_url: Option<String>,
+pub struct RaccoonUserProfile {
+    pub uid: String,
+    pub nickname: String,
+    pub office_identity: String,
+    pub avatar_url: Option<String>,
+}
+
+/// 用 access token 调 `/user_info` 查小浣熊用户资料（数字 uid / 昵称 / 身份 / 头像）。
+/// 客户端账号快照收录后用它补显示名（非敏感字段）；失败只影响显示名，不影响凭据快照。
+pub async fn fetch_profile_with_token(
+    access_token: &str,
+) -> Result<RaccoonUserProfile, RaccoonOAuthError> {
+    fetch_user_profile_at(RACCOON_AUTH_BASE, access_token).await
+}
+
+async fn fetch_user_profile_at(
+    auth_base: &str,
+    access_token: &str,
+) -> Result<RaccoonUserProfile, RaccoonOAuthError> {
+    let url = format!("{}/user_info", auth_base.trim_end_matches('/'));
+    let response = api_client()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(API_TIMEOUT_SECS))
+        .headers(api_headers(access_token)?)
+        .send()
+        .await?;
+    let status = response.status().as_u16();
+    let body = read_limited_body(response).await?;
+    if status == 401 || status == 403 {
+        return Err(RaccoonOAuthError::RefreshTokenInvalid);
+    }
+    let data = parse_envelope_data(status, &body)?.unwrap_or(Value::Null);
+    Ok(RaccoonUserProfile {
+        uid: json_string(&data, "id")
+            .or_else(|| json_string(&data, "uid"))
+            .or_else(|| json_string(&data, "user_id"))
+            .unwrap_or_default(),
+        nickname: json_string(&data, "name")
+            .or_else(|| json_string(&data, "nickname"))
+            .unwrap_or_default(),
+        office_identity: json_string(&data, "office_identity").unwrap_or_default(),
+        avatar_url: json_string(&data, "avatar").or_else(|| json_string(&data, "avatar_url")),
+    })
 }
 
 fn api_client() -> reqwest::Client {

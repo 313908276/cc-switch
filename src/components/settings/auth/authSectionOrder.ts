@@ -49,6 +49,12 @@ export const AUTH_SECTION_META: readonly AuthSectionMeta[] = [
     apps: ["claude", "codex"],
   },
   {
+    target: "raccoon_account",
+    name: "小浣熊客户端",
+    iconName: "raccoon",
+    apps: ["claude", "codex"],
+  },
+  {
     target: "workbuddy_cn_oauth",
     name: "WorkBuddy 国内版",
     iconName: "workbuddy",

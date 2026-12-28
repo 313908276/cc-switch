@@ -22,6 +22,7 @@ const APP_ID_BY_AUTH_TARGET: Record<AuthCenterTarget, AppId> = {
   codex_oauth: "codex",
   xai_oauth: "grokbuild",
   raccoon_oauth: "claude",
+  raccoon_account: "claude",
   workbuddy_cn_oauth: "claude",
   workbuddy_global_oauth: "claude",
   agy_oauth: "agy",

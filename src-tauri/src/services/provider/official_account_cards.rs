@@ -32,6 +32,8 @@ pub(crate) const AUTH_PROVIDER_AGY_OAUTH: &str = "agy_oauth";
 pub(crate) const AUTH_PROVIDER_GITHUB_COPILOT: &str = "github_copilot";
 pub(crate) const AUTH_PROVIDER_WORKBUDDY_ACCOUNT: &str = "workbuddy_account";
 pub(crate) const AUTH_PROVIDER_CODEBUDDY_OAUTH: &str = "codebuddy_oauth";
+/// 小浣熊客户端账号：只在授权中心有分组（切换客户端登录快照），没有对应的 CC Switch 应用与官方卡。
+pub(crate) const AUTH_PROVIDER_RACCOON_ACCOUNT: &str = "raccoon_account";
 
 /// Canonical mapping between supported app types and their Auth Center official providers.
 pub(crate) const OFFICIAL_CARD_APPS: &[(AppType, &str)] = &[
